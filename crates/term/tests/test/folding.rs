@@ -231,3 +231,44 @@ async fn syntax_folds_keep_headers_and_hide_complete_body_lines() -> anyhow::Res
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn initial_rust_folds_render_counted_bodies_and_reopen() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new()
+        .with_input_text(
+            "#[p|]#ub fn start(&self) -> Result<()> {\n    Ok(())\n}\nstruct S {\n    x: u8,\n}\n",
+        )
+        .with_lang_loader(test_syntax_loader(Some(
+            r#"
+            [[language]]
+            name = "rust"
+            initial-fold-parents = ["function_item", "struct_item"]
+            counted-fold-labels = true
+        "#
+            .into(),
+        )))
+        .build()?;
+    for command in [":set-language rust<ret>", "zc"] {
+        keys(&mut app, command).await?;
+        let (view, doc) = current_ref!(app.editor);
+        let area = view.inner_area(doc);
+        let backend = app.terminal_backend();
+        for (row, expected) in [
+            "pub fn start(&self) -> Result<()> { … 2L … }",
+            "struct S { … 2L … }",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rendered: String = (area.x..area.right())
+                .map(|x| backend.buffer()[(x, area.y + row as u16)].symbol())
+                .collect();
+            assert_eq!(rendered.trim_end(), expected);
+        }
+        keys(&mut app, "zo").await?;
+        let (view, doc) = current_ref!(app.editor);
+        assert_eq!(doc.folded_ranges(view.id).len(), 1);
+    }
+    assert!(app.close().await.is_empty());
+    Ok(())
+}

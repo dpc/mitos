@@ -1009,10 +1009,35 @@ impl Syntax {
         loader: &Loader,
         range: impl RangeBounds<u32>,
     ) -> Vec<FoldRange> {
+        self.collect_folds(source, loader, range, None)
+    }
+
+    /// Select initial folds by the immediate parent kind of each root-language capture.
+    pub fn initial_fold_ranges(
+        &self,
+        source: RopeSlice,
+        loader: &Loader,
+        parents: &[String],
+    ) -> Vec<FoldRange> {
+        self.collect_folds(source, loader, .., Some(parents))
+    }
+
+    fn collect_folds(
+        &self,
+        source: RopeSlice,
+        loader: &Loader,
+        range: impl RangeBounds<u32>,
+        parents: Option<&[String]>,
+    ) -> Vec<FoldRange> {
         let mut ranges = Vec::new();
         let mut iter = self.query_iter::<_, (), _>(
             source,
-            |lang| loader.language(lang).fold_query(loader).map(|q| &q.query),
+            |lang| {
+                if parents.is_some() && lang != self.root_language() {
+                    return None;
+                }
+                loader.language(lang).fold_query(loader).map(|q| &q.query)
+            },
             range,
         );
         while let Some(event) = iter.next() {
@@ -1023,7 +1048,15 @@ impl Syntax {
                 .language(iter.current_language())
                 .fold_query(loader)
                 .expect("a fold capture requires a fold query");
-            if Some(mat.capture) == query.capture {
+            if Some(mat.capture) == query.capture
+                && parents.is_none_or(|kinds| {
+                    iter.current_layer() == self.root_layer()
+                        && mat
+                            .node
+                            .parent()
+                            .is_some_and(|parent| kinds.iter().any(|kind| kind == parent.kind()))
+                })
+            {
                 ranges.push(FoldRange::new(source, &mat.node));
             }
         }

@@ -137,6 +137,60 @@ fn conceal(text: RopeSlice, start_line: usize, end_line: usize) -> Option<Concea
         .filter(|c| c.range.start < c.range.end)
 }
 
+fn syntax_conceal(text: RopeSlice, range: std::ops::Range<usize>) -> Option<Conceal> {
+    if range.is_empty() {
+        return None;
+    }
+    conceal(
+        text,
+        text.char_to_line_idx(range.start),
+        text.char_to_line_idx(range.end - 1),
+    )
+}
+
+// Server endpoints can include either, both or neither delimiter. Keep the
+// underlying range intact so hit testing and editing use the original offsets.
+fn fold_label(text: RopeSlice, fold: Conceal, counted: bool) -> Conceal {
+    if !counted || fold.has_text() {
+        return fold;
+    }
+    let start = fold.range.start;
+    let end = fold.range.end;
+    let first = text.char_to_line_idx(start);
+    let last = text.char_to_line_idx(end);
+    if first == last {
+        return fold;
+    }
+    let left = if start > 0 && text.char_at(start - 1) == '{' {
+        ""
+    } else if text.char_at(start) == '{' {
+        "{"
+    } else {
+        return fold;
+    };
+    let right = if text.get_char_at(end) == Some('}') {
+        ""
+    } else if text.char_at(end - 1) == '}' {
+        "}"
+    } else {
+        return fold;
+    };
+    fold.with_text(&format!("{left} … {}L … {right}", last - first))
+}
+
+fn reveal_header(state: &mut super::DocumentViewState, text: RopeSlice) {
+    // A viewport anchored inside a newly closed fold must use its header too.
+    if let Some(fold) = state
+        .folds
+        .visible
+        .iter()
+        .find(|c| c.range.contains(&state.position.anchor))
+    {
+        state.position.anchor = text.line_to_char_idx(text.char_to_line_idx(fold.range.start));
+        state.position.vertical_offset = 0;
+    }
+}
+
 fn contains_cursor(fold: &Conceal, text: RopeSlice, cursor: usize, line: usize) -> bool {
     let start_line = text.char_to_line_idx(fold.range.start);
     start_line <= line
@@ -149,6 +203,39 @@ fn contains_cursor(fold: &Conceal, text: RopeSlice, cursor: usize, line: usize) 
 }
 
 impl Document {
+    /// Apply defaults once per view, whichever arrives last: the view or its syntax.
+    pub(super) fn initialize_folds(&mut self) {
+        let (Some(config), Some(syntax)) = (&self.language, &self.syntax) else {
+            return;
+        };
+        if config.initial_fold_parents.is_empty() {
+            return;
+        }
+        let text = self.buffer.text().slice(..);
+        let mut views = self
+            .view_states
+            .values_mut()
+            .filter(|state| !state.folds_initialized && state.selection_shown)
+            .peekable();
+        if views.peek().is_none() {
+            return;
+        }
+        let defaults: Vec<_> = syntax
+            .initial_fold_ranges(text, &self.syntax_loader, &config.initial_fold_parents)
+            .into_iter()
+            .filter_map(|fold| syntax_conceal(text, fold.range))
+            .map(|fold| fold_label(text, fold, config.counted_fold_labels))
+            .collect();
+        for state in views {
+            state.folds_initialized = true;
+            state.folds.closed.clone_from(&defaults);
+            state.folds.rebuild();
+            // Initial folds must not move a restored cursor or a jump target.
+            state.folds.reveal(&state.selection, text);
+            reveal_header(state, text);
+        }
+    }
+
     pub(crate) fn resolve_fold_action(&self, view: ViewId, action: FoldAction) -> FoldAction {
         match action {
             FoldAction::ToggleAll if self.folded_ranges(view).is_empty() => FoldAction::CloseAll,
@@ -174,6 +261,11 @@ impl Document {
         action: FoldAction,
         ranges: Option<&[FoldRange]>,
     ) {
+        self.view_state_mut(view).folds_initialized = true;
+        let counted = self
+            .language
+            .as_ref()
+            .is_some_and(|config| config.counted_fold_labels);
         let action = self.resolve_fold_action(view, action);
         if ranges.is_none()
             && matches!(
@@ -199,7 +291,7 @@ impl Document {
                         FoldAction::CloseKind(kind) => range.kind == Some(kind),
                         _ => true,
                     })
-                    .map(|range| range.conceal.clone())
+                    .map(|range| fold_label(text, range.conceal.clone(), counted))
                     .collect()
             } else if matches!(action, FoldAction::CloseKind(_)) {
                 Vec::new()
@@ -227,13 +319,8 @@ impl Document {
                     })
                     .unwrap_or_default()
                     .into_iter()
-                    .filter_map(|fold| {
-                        if fold.range.is_empty() {
-                            return None;
-                        }
-                        let start_line = text.char_to_line_idx(fold.range.start);
-                        conceal(text, start_line, text.char_to_line_idx(fold.range.end - 1))
-                    })
+                    .filter_map(|fold| syntax_conceal(text, fold.range))
+                    .map(|fold| fold_label(text, fold, counted))
                     .collect()
             }
         } else {
@@ -243,6 +330,11 @@ impl Document {
             .view_states
             .get_mut(&view)
             .expect("attached document view");
+        if ranges.is_some() && matches!(action, FoldAction::CloseAll | FoldAction::CloseKind(_)) {
+            // Rebuild keeps the first label for identical endpoints. Prefer the
+            // requested server ranges over existing syntax and selection labels.
+            candidates.append(&mut state.folds.closed);
+        }
         if matches!(
             action,
             FoldAction::Close | FoldAction::Toggle | FoldAction::CloseAll
@@ -289,7 +381,7 @@ impl Document {
                         FoldAction::Selection => {
                             let (start, end) = range.line_range(text);
                             if let Some(fold) = conceal(text, start, end) {
-                                close.push(fold);
+                                close.push(fold_label(text, fold, counted));
                             }
                         }
                         FoldAction::Close | FoldAction::Toggle => {
@@ -372,16 +464,7 @@ impl Document {
                 range
             }
         });
-        // A viewport anchored inside a newly closed fold must use its header too.
-        if let Some(fold) = state
-            .folds
-            .visible
-            .iter()
-            .find(|c| c.range.contains(&state.position.anchor))
-        {
-            state.position.anchor = text.line_to_char_idx(text.char_to_line_idx(fold.range.start));
-            state.position.vertical_offset = 0;
-        }
+        reveal_header(state, text);
         self.set_selection(view, selection);
     }
 }
@@ -516,6 +599,92 @@ mod tests {
         doc.ensure_view_init(first.id);
         doc.ensure_view_init(second.id);
         (doc, first, second)
+    }
+
+    fn folding_loader() -> Arc<language::syntax::Loader> {
+        Arc::new(
+            language::syntax::Loader::new(
+                toml::from_str(
+                    r#"
+                [[language]]
+                name = "rust"
+                scope = "source.rust"
+                file-types = ["rs"]
+                initial-fold-parents = ["function_item", "struct_item"]
+                counted-fold-labels = true
+            "#,
+                )
+                .unwrap(),
+                loader::syntax::Resources::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn initial_folds_respect_pending_commands_jumps_and_revisits() {
+        let source = "mod m {\nstruct S {\n x: u8,\n}\nimpl S {\n fn f(&self) {\n  todo!()\n }\n}\nfn g() {\n if true {\n }\n}\n}\n";
+        let (mut doc, first, second) = fixture(source, None);
+        doc.set_path(Some(std::path::Path::new("test.rs")));
+        doc.detect_language(&folding_loader());
+        let request = doc.syntax_request().unwrap();
+        doc.fold(first.id, FoldAction::OpenAll);
+        let jump = Selection::point(source.find("todo").unwrap());
+        doc.set_selection(second.id, jump.clone());
+        assert!(request.complete(&mut doc, request.compute().await.unwrap()));
+        assert!(doc.folded_ranges(first.id).is_empty());
+        assert_eq!(doc.selection(second.id), &jump);
+        assert_eq!(doc.folded_ranges(second.id).len(), 2);
+        let late = ViewId::default();
+        doc.ensure_view_init(late);
+        assert_eq!(doc.folded_ranges(late).len(), 3);
+        doc.fold(late, FoldAction::OpenAll);
+        doc.ensure_view_init(late);
+        assert!(doc.folded_ranges(late).is_empty());
+        assert_eq!(doc.folded_ranges(second.id).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn counted_folds_preserve_server_endpoints_and_labels() {
+        let source = "fn f() {\n x();\n}\n";
+        let (mut doc, view, _) = fixture(source, None);
+        doc.set_path(Some(std::path::Path::new("test.rs")));
+        doc.detect_language(&folding_loader());
+        for start in [7, 8] {
+            for end in [15, 16] {
+                let range = start..end;
+                let ranges = [FoldRange {
+                    conceal: Conceal::new(range.clone()),
+                    kind: None,
+                }];
+                doc.fold_with_ranges(view.id, FoldAction::CloseAll, Some(&ranges));
+                let fold = &doc.folded_ranges(view.id)[0];
+                assert_eq!(fold.range, range);
+                assert_eq!(
+                    format!("{}{}{}", &source[..start], fold.text(), &source[end..]),
+                    "fn f() { … 2L … }\n"
+                );
+                doc.fold(view.id, FoldAction::OpenAll);
+            }
+        }
+        let ranges = [FoldRange {
+            conceal: Conceal::new(7..16).with_text("server"),
+            kind: None,
+        }];
+        doc.fold_with_ranges(view.id, FoldAction::CloseAll, Some(&ranges));
+        assert_eq!(doc.folded_ranges(view.id)[0].text(), "server");
+        doc.fold(view.id, FoldAction::OpenAll);
+        doc.set_selection(view.id, Selection::single(0, 16));
+        doc.fold(view.id, FoldAction::Selection);
+        assert_eq!(doc.folded_ranges(view.id)[0].text(), " … 2L … }");
+        for label in ["server", "…"] {
+            let ranges = [FoldRange {
+                conceal: Conceal::new(8..16).with_text(label),
+                kind: None,
+            }];
+            doc.fold_with_ranges(view.id, FoldAction::CloseAll, Some(&ranges));
+            assert_eq!(doc.folded_ranges(view.id)[0].text(), label);
+        }
     }
 
     #[tokio::test]

@@ -134,6 +134,7 @@ impl SyntaxRequest {
         }
         self.loader.refresh_highlights();
         doc.syntax = Some(syntax);
+        doc.initialize_folds();
     }
 
     /// Whether this request still belongs to the document's initialization.
@@ -158,6 +159,7 @@ impl SyntaxRequest {
             Ok(syntax) => {
                 self.loader.refresh_highlights();
                 doc.syntax = syntax;
+                doc.initialize_folds();
             }
             Err(err) => log::error!(
                 "Syntax initialization failed for '{}': {err}",
@@ -245,6 +247,7 @@ impl Document {
         // created while initialization was pending (for example manual folds).
         self.syntax = self.parse_syntax(&pending.loader);
         pending.loader.refresh_highlights();
+        self.initialize_folds();
         true
     }
 }

@@ -112,6 +112,8 @@ impl Editor {
         let id = target.doc;
         let enabled = self.config().lsp.enable;
         let doc = self.document_mut(id).unwrap();
+        // A delayed syntax tree must not override commands waiting for an LSP response.
+        doc.view_state_mut(view).folds_initialized = true;
         doc.folding_ranges
             .pending
             .retain(|pending| !pending.target.cancel_handle().is_canceled());

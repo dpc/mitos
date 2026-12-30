@@ -70,6 +70,13 @@ pub struct LanguageConfiguration {
     pub text_width: Option<usize>,
     pub soft_wrap: Option<SoftWrap>,
 
+    /// Close `@fold` captures with these Tree-sitter parent kinds on first display.
+    #[serde(default)]
+    pub initial_fold_parents: Vec<String>,
+    /// Show the number of concealed line breaks in braced fold labels.
+    #[serde(default)]
+    pub counted_fold_labels: bool,
+
     pub auto_format: Option<bool>,
 
     #[serde(default)]

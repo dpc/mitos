@@ -8,6 +8,8 @@ use text_layout::text_annotations::Overlay;
 pub(crate) struct DocumentViewState {
     pub selection: Selection,
     pub(super) folds: super::folding::Folds,
+    /// Set once defaults or an explicit fold command has decided the view's folds.
+    pub(crate) folds_initialized: bool,
     pub position: ViewPosition,
     pub jump_labels: Vec<Overlay>,
     pub expansion_history: Vec<Selection>,
@@ -36,6 +38,7 @@ impl DocumentViewState {
         Self {
             selection,
             folds: Default::default(),
+            folds_initialized: false,
             position: ViewPosition::default(),
             jump_labels: Vec::new(),
             expansion_history: Vec::new(),

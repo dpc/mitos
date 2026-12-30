@@ -123,6 +123,11 @@ impl Conceal {
         self
     }
 
+    /// Whether the provider supplied a label instead of the default placeholder.
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
     pub fn text(&self) -> &str {
         self.text.as_deref().unwrap_or("…")
     }

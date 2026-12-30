@@ -35,7 +35,29 @@ ranges, or its request fails, Mitos uses Tree-sitter. Check the folding column i
 Use `fold_comments`, `fold_imports`, or `fold_regions` from the command palette,
 or bind them to keys, to close all server folds of that kind. These commands
 leave folds of other kinds unchanged. `fold_all` includes unrecognized server
-kinds. No folds close automatically.
+kinds. No folds close automatically by default.
+
+To collapse Rust function bodies (including methods) and braced structs
+when you open a view, add this to `languages.toml`:
+
+```toml
+[[language]]
+name = "rust"
+initial-fold-parents = ["function_item", "struct_item"]
+counted-fold-labels = true
+```
+
+Use `initial-fold-parents` to list the immediate Tree-sitter parent node
+types of the `@fold` captures you want to close when a view opens. Mitos
+uses the document's Tree-sitter language for this setting, regardless of
+language server support. In this example, signatures, `impl` blocks, and
+modules stay visible. Mitos skips folds that cover the cursor's destination
+and leaves folds open after you open them.
+
+You can use `counted-fold-labels` on its own, including for manual folds.
+When braces border a multiline fold, a label such as
+`fn run() { … 42L … }` tells you the fold hides 42 line breaks.
+Custom server labels take precedence.
 
 To fold text in any document, select at least two lines and press `z f`.
 Folds can contain other folds, but cannot partly overlap. Opening a selection

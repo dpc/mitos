@@ -392,6 +392,7 @@ impl Document {
         self.invalidate_language_features();
         self.language = language_config;
         self.syntax = self.parse_syntax(loader);
+        self.initialize_folds();
     }
 
     /// Install syntax prepared for an immutable source, canceling any older parse.
@@ -465,6 +466,7 @@ impl Document {
             self.reset_selection(view_id);
         }
 
+        self.initialize_folds();
         if self.breadcrumb_enabled() {
             self.update_breadcrumbs_for_view(view_id);
         }
