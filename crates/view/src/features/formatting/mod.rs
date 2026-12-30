@@ -8,11 +8,12 @@ pub use provider::FormatterError;
 use std::sync::Arc;
 
 use anyhow::Context;
-use editor_core::{indent::IndentStyle, Transaction, Uri};
+use editor_core::{indent::IndentStyle, Range, RopeSlice, Transaction, Uri};
 use futures_util::{future::BoxFuture, FutureExt};
 use language::syntax;
 use language_config::LanguageServerFeature;
 use lsp_client::{lsp, LanguageServerId};
+use stdx::rope::RopeExt as _;
 
 use crate::{callbacks::EditorCallbackSender, Document, DocumentId, Editor, ViewId};
 
@@ -204,6 +205,18 @@ pub fn prepare_document(editor: &Editor, view: ViewId) -> anyhow::Result<Formatt
     })
 }
 
+fn formatting_range(text: RopeSlice, range: Range) -> Range {
+    if range.is_empty() {
+        let line = text.char_to_line_idx(range.head);
+        Range::new(
+            text.line_to_char_idx(line),
+            text.line_to_char_idx((line + 1).min(text.len_lines(stdx::rope::LINE_TYPE))),
+        )
+    } else {
+        range
+    }
+}
+
 /// Format selections from one snapshot, using LSP 3.18 for multiple ranges.
 pub fn prepare_selections(editor: &Editor, view: ViewId) -> anyhow::Result<FormattingTask> {
     let (mut target, doc) = prepare_target(editor, view, FormatKind::Selections)?;
@@ -229,10 +242,15 @@ pub fn prepare_selections(editor: &Editor, view: ViewId) -> anyhow::Result<Forma
         })?;
     target.snapshot.server = Some(server.id());
     let encoding = server.offset_encoding();
+    let text = target.snapshot.buffer.text();
     let ranges: Vec<_> = selection
         .iter()
         .map(|range| {
-            lsp_client::util::range_to_lsp_range(target.snapshot.buffer.text(), *range, encoding)
+            lsp_client::util::range_to_lsp_range(
+                text,
+                formatting_range(text.slice(..), *range),
+                encoding,
+            )
         })
         .collect();
     let options = formatting_options(doc);
@@ -262,3 +280,6 @@ pub fn prepare_selections(editor: &Editor, view: ViewId) -> anyhow::Result<Forma
         .boxed(),
     })
 }
+
+#[cfg(test)]
+mod edge_tests;

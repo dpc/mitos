@@ -1,4 +1,4 @@
-//! The terminal cursor should stay over the selected character on long lines.
+//! The terminal cursor should stay at the head edge on long lines.
 use super::*;
 
 use stdx::rope::RopeExt as _;
@@ -18,7 +18,10 @@ fn cursor_cell_and_char(app: &TestApplication) -> (String, char) {
     let text = doc.text().slice(..);
     let cursor = doc.selection(view.id).primary().cursor(text);
     let at = if cursor < text.len_chars() {
-        text.char_at(cursor)
+        match text.char_at(cursor) {
+            '\n' | '\r' => ' ',
+            c => c,
+        }
     } else {
         ' '
     };
@@ -51,7 +54,7 @@ async fn horizontal_scroll_preserves_cursor_alignment() -> anyhow::Result<()> {
 
     helpers::keys(&mut app, "/MARK<ret>").await?;
     let (shown, at) = cursor_cell_and_char(&app);
-    assert_eq!((shown.as_str(), at), ("K", 'K'));
+    assert_eq!((shown.as_str(), at), ("c", 'c'));
     assert!(helpers::screen(&app).contains("bbbMARKccc"));
 
     for keys in ["5l", "20h", "gl", "gh", "/é<ret>", "/名<ret>"] {
@@ -74,7 +77,7 @@ async fn moving_across_soft_wrap_checkpoints_preserves_cursor_alignment() -> any
 
     helpers::keys(&mut app, "/MARK<ret>").await?;
     let (shown, at) = cursor_cell_and_char(&app);
-    assert_eq!((shown.as_str(), at), ("K", 'K'));
+    assert_eq!((shown.as_str(), at), ("t", 't'));
     assert!(helpers::screen(&app).contains("MARK"));
 
     for keys in ["300k", "700j", "1000k", "3l", "gl", "gg", "G"] {

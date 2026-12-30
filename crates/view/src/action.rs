@@ -413,6 +413,18 @@ fn lsp_code_action_priority(action: &lsp::CodeActionOrCommand) -> u8 {
     priority
 }
 
+/// Test whether a half-open diagnostic belongs to a selection or caret.
+pub(crate) fn range_owns_diagnostic(
+    range: editor_core::Range,
+    diagnostic: editor_core::Range,
+) -> bool {
+    if range.is_empty() {
+        diagnostic.contains(range.head) || (diagnostic.is_empty() && diagnostic.head == range.head)
+    } else {
+        range.overlaps(&diagnostic)
+    }
+}
+
 /// Request code actions for a character range from each distinct supporting server.
 /// Used by automatic hints, interactive actions, and actions on save.
 // Extracting this to a type alias would require boxing this future
@@ -454,7 +466,10 @@ pub(crate) fn code_actions_for_range_filtered(
                     .diagnostics()
                     .iter()
                     .filter(|&diag| {
-                        range.overlaps(&editor_core::Range::new(diag.range.start, diag.range.end))
+                        range_owns_diagnostic(
+                            range,
+                            editor_core::Range::new(diag.range.start, diag.range.end),
+                        )
                     })
                     .map(|diag| diagnostic_to_lsp_diagnostic(doc.text(), diag, offset_encoding))
                     .collect(),

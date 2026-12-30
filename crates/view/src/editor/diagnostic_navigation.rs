@@ -1,7 +1,10 @@
 //! Diagnostic navigation shared by frontends.
-use crate::Editor;
+use crate::{document::Mode, Editor};
 use diagnostics::Severity;
-use editor_core::{movement::Direction, Selection};
+use editor_core::{
+    movement::{Direction, Movement, TargetSelection},
+    Range, Selection,
+};
 
 impl Editor {
     /// Select any diagnostic, committing pending edits before recording a jump.
@@ -28,17 +31,30 @@ impl Editor {
         boundary: bool,
         severity: Option<Severity>,
     ) {
+        let movement = if self.mode() == Mode::Select {
+            Movement::Extend
+        } else {
+            Movement::Move
+        };
         let (view, doc) = current!(self);
-        let cursor = doc
-            .selection(view.id)
-            .primary()
-            .cursor(doc.text().slice(..));
+        let primary = doc.selection(view.id).primary();
+        let len = doc.text().len_chars();
         let eligible = |diag: &&diagnostics::Diagnostic| {
+            let range = &diag.range;
             severity.is_none_or(|severity| diag.severity == Some(severity))
+                && range.start <= range.end
+                && range.end <= len
                 && (boundary
                     || match direction {
-                        Direction::Forward => diag.range.start > cursor,
-                        Direction::Backward => diag.range.start < cursor,
+                        Direction::Forward => {
+                            range.start > primary.head
+                                || range.start == primary.head && range.end > primary.head
+                        }
+                        Direction::Backward => {
+                            range.start < primary.head
+                                && range.end <= primary.head
+                                && (range.start != primary.from() || range.end != primary.to())
+                        }
                     })
         };
         let diag = match direction {
@@ -48,11 +64,11 @@ impl Editor {
         let Some(diag) = diag else {
             return;
         };
-        let selection = if direction == Direction::Backward && !boundary {
-            Selection::single(diag.range.end, diag.range.start)
-        } else {
-            Selection::single(diag.range.start, diag.range.end)
-        };
+        let target =
+            Range::new(diag.range.start, diag.range.end).grapheme_aligned(doc.text().slice(..));
+        let selection = Selection::from(
+            TargetSelection::directional(target, direction).apply(primary, movement),
+        );
         if severity.is_none() {
             doc.commit_changes();
         }
@@ -66,11 +82,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diagnostics::{Diagnostic, DiagnosticProvider, Range};
+    use diagnostics::{Diagnostic, DiagnosticProvider, Range as DiagnosticRange};
 
     fn diagnostic(start: usize, severity: Option<Severity>) -> Diagnostic {
         Diagnostic {
-            range: Range {
+            range: DiagnosticRange {
                 start,
                 end: start + 1,
             },
@@ -121,7 +137,7 @@ mod tests {
                 (Direction::Forward, false, last, last + 1),
                 (Direction::Backward, false, first + 1, first),
                 (Direction::Backward, false, first + 1, first),
-                (Direction::Backward, true, last, last + 1),
+                (Direction::Backward, true, last + 1, last),
                 (Direction::Forward, true, first, first + 1),
             ] {
                 editor.goto_diagnostic_severity(direction, boundary, severity);
@@ -149,10 +165,10 @@ mod tests {
             None,
         );
         for (direction, boundary, anchor, head) in [
-            (Direction::Forward, false, 13, 14),
+            (Direction::Forward, false, 6, 7),
             (Direction::Forward, false, 13, 14),
             (Direction::Backward, false, 7, 6),
-            (Direction::Backward, true, 13, 14),
+            (Direction::Backward, true, 14, 13),
             (Direction::Forward, true, 0, 1),
         ] {
             editor.goto_diagnostic(direction, boundary);

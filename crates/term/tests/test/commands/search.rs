@@ -129,11 +129,11 @@ async fn clear_search_highlights_affects_only_the_focused_split() -> anyhow::Res
 #[tokio::test(flavor = "multi_thread")]
 async fn literal_search_repeats_forward_backward_and_in_select_mode() -> anyhow::Result<()> {
     for (before, input, after) in [
-        ("#[|x]# a.b axb a.b\n", "/a.b<ret>n", "x a.b #[|axb]# a.b\n"),
+        ("#[|x]# a.b axb a.b\n", "/a.b<ret>n", "x a.b #[axb|]# a.b\n"),
         (
             "#[|x]# a.b axb a.b\n",
             "/<A-r>a.b<ret>n",
-            "x a.b axb #[|a.b]#\n",
+            "x a.b axb #[a.b|]#\n",
         ),
         (
             "a.b axb a.b #[|x]#\n",
@@ -143,22 +143,22 @@ async fn literal_search_repeats_forward_backward_and_in_select_mode() -> anyhow:
         (
             "#[|x]# a.b axb a.b\n",
             "v/<A-r>a.b<ret>",
-            "#(|x)# #[|a.b]# axb a.b\n",
+            "#[x a.b|]# axb a.b\n",
         ),
         (
             "#[|x]# Foo.bar foo.bar Foo.bar\n",
             "/<A-r>Foo.bar<ret>n",
-            "x Foo.bar foo.bar #[|Foo.bar]#\n",
+            "x Foo.bar foo.bar #[Foo.bar|]#\n",
         ),
         (
             "#[|x]# foo.bar Foo.bar\n",
             "/<A-r>foo.bar<ret>n",
-            "x foo.bar #[|Foo.bar]#\n",
+            "x foo.bar #[Foo.bar|]#\n",
         ),
         (
             "#[|x]# %foo(bar[\\ \n",
             "/<A-r>%foo(bar[\\<ret>",
-            "x #[|%foo(bar[\\]# \n",
+            "x #[%foo(bar[\\|]# \n",
         ),
     ] {
         test((before, input, after)).await?;

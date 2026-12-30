@@ -343,7 +343,7 @@ async fn busy_statuslines_preserve_file_identity_and_state() -> anyhow::Result<(
                     view.statusline_area(doc)
                 };
                 let text = row(buffer, area);
-                for essential in ["main.rs", "[readonly]", "[+]", "1:1"] {
+                for essential in ["main.rs", "[readonly]", "[+]", "1:2"] {
                     assert!(
                         text.contains(essential),
                         "global={global}, icons={icons}: {text:?}"

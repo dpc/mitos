@@ -149,7 +149,7 @@ async fn line_ending_conversion_maps_split_selections_and_has_one_undo_step() ->
     assert_eq!(doc.text(), "é\nx\nlast");
     assert_eq!(doc.line_ending, LineEnding::LF);
     assert_eq!(doc.selection(origin), &Selection::single(2, 3));
-    assert_eq!(doc.selection(other), &Selection::single(4, 5));
+    assert_eq!(doc.selection(other), &Selection::point(4));
     assert_eq!(view.jumps.iter().next_back().unwrap().1.primary().anchor, 4);
     assert!(f.editor.change_history(HistoryAction::Undo));
     assert_eq!(current_ref!(f.editor).1.text(), "é\r\nx\nlast");

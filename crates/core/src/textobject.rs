@@ -71,12 +71,15 @@ pub fn textobject_word(
     long: bool,
 ) -> Range {
     let pos = range.cursor(slice);
+    let Some(category) = slice.get_char_at(pos).map(categorize_char) else {
+        return Range::point(pos);
+    };
+    if matches!(category, CharCategory::Whitespace | CharCategory::Eol) {
+        return Range::point(pos);
+    }
 
     let word_start = find_word_boundary(slice, pos, Direction::Backward, long);
-    let word_end = match slice.get_char_at(pos).map(categorize_char) {
-        None | Some(CharCategory::Whitespace | CharCategory::Eol) => pos,
-        _ => find_word_boundary(slice, pos + 1, Direction::Forward, long),
-    };
+    let word_end = find_word_boundary(slice, pos + 1, Direction::Forward, long);
 
     // Special case.
     if word_start == word_end {
@@ -344,8 +347,7 @@ mod test {
             let slice = doc.slice(..);
             for &case in scenario {
                 let (pos, objtype, expected_range) = case;
-                // cursor is a single width selection
-                let range = Range::new(pos, pos + 1);
+                let range = Range::point(pos);
                 let result = textobject_word(slice, range, objtype, 1, false);
                 assert_eq!(
                     result,
@@ -353,6 +355,19 @@ mod test {
                     "\nCase failed: {:?} - {:?}",
                     sample,
                     case
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn word_textobject_is_a_point_at_whitespace_and_exact_eof() {
+        let text = ropey::Rope::from("word ");
+        for object in [TextObject::Inside, TextObject::Around] {
+            for pos in [4, 5] {
+                assert_eq!(
+                    textobject_word(text.slice(..), Range::point(pos), object, 1, false),
+                    Range::point(pos)
                 );
             }
         }
@@ -382,8 +397,14 @@ mod test {
         for (before, expected) in tests {
             let (s, selection) = crate::test::print(before);
             let text = Rope::from(s.as_str());
-            let selection = selection
-                .transform(|r| textobject_paragraph(text.slice(..), r, TextObject::Inside, 1));
+            let selection = selection.transform(|r| {
+                textobject_paragraph(
+                    text.slice(..),
+                    Range::point(r.from()),
+                    TextObject::Inside,
+                    1,
+                )
+            });
             let actual = crate::test::plain(s.as_ref(), &selection);
             assert_eq!(actual, expected, "\nbefore: `{:?}`", before);
         }
@@ -405,8 +426,14 @@ mod test {
         for (before, expected) in tests {
             let (s, selection) = crate::test::print(before);
             let text = Rope::from(s.as_str());
-            let selection = selection
-                .transform(|r| textobject_paragraph(text.slice(..), r, TextObject::Inside, 2));
+            let selection = selection.transform(|r| {
+                textobject_paragraph(
+                    text.slice(..),
+                    Range::point(r.from()),
+                    TextObject::Inside,
+                    2,
+                )
+            });
             let actual = crate::test::plain(s.as_ref(), &selection);
             assert_eq!(actual, expected, "\nbefore: `{:?}`", before);
         }
@@ -436,8 +463,14 @@ mod test {
         for (before, expected) in tests {
             let (s, selection) = crate::test::print(before);
             let text = Rope::from(s.as_str());
-            let selection = selection
-                .transform(|r| textobject_paragraph(text.slice(..), r, TextObject::Around, 1));
+            let selection = selection.transform(|r| {
+                textobject_paragraph(
+                    text.slice(..),
+                    Range::point(r.from()),
+                    TextObject::Around,
+                    1,
+                )
+            });
             let actual = crate::test::plain(s.as_ref(), &selection);
             assert_eq!(actual, expected, "\nbefore: `{:?}`", before);
         }

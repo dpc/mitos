@@ -6,7 +6,8 @@ pub mod replay;
 use std::collections::HashMap;
 
 use editor_core::{
-    line_ending::normalize_line_endings, Assoc, Range, Selection, Tendril, Transaction,
+    line_ending::normalize_line_endings, selection::effective_char_range, Assoc, Range, Selection,
+    Tendril, Transaction,
 };
 
 use crate::{Document, DocumentId, ViewId};
@@ -134,7 +135,7 @@ pub fn last_edit_pos(doc: &mut Document) -> Option<usize> {
     Some(transaction.changes().map_pos(to, Assoc::After))
 }
 
-/// Replace every selection with the same literal text and commit pending edits to history.
+/// Replace every character operand with the same literal text and commit pending edits to history.
 ///
 /// Normalizes replacement line endings to the document's convention and selects
 /// each inserted range, preserving selection direction and the primary selection.
@@ -150,6 +151,9 @@ pub fn replace_selections(
     let len = replacement.chars().count();
     let transaction =
         Transaction::change_by_and_with_selection(doc.text(), doc.selection(origin), |range| {
+            let Some(range) = effective_char_range(doc.text().slice(..), *range) else {
+                return ((range.head, range.head, None), Some(*range));
+            };
             let selection =
                 Range::new(range.from(), range.from() + len).with_direction(range.direction());
             (
@@ -157,8 +161,10 @@ pub fn replace_selections(
                 Some(selection),
             )
         });
-    apply(doc, &transaction, origin)?;
-    doc.commit_changes();
+    if !transaction.changes().is_empty() {
+        apply(doc, &transaction, origin)?;
+        doc.commit_changes();
+    }
     Ok(())
 }
 
@@ -169,7 +175,7 @@ pub fn paste<T: AsRef<str>>(
     doc: &mut Document,
     origin: ViewId,
     values: &[T],
-    position: editor_core::transform::PastePosition,
+    _position: editor_core::transform::PastePosition,
     count: usize,
     mode: crate::document::Mode,
 ) -> Result<bool, EditError> {
@@ -177,7 +183,7 @@ pub fn paste<T: AsRef<str>>(
         doc.text(),
         doc.selection(origin),
         values,
-        position,
+        paste_selection(mode),
         count,
         doc.line_ending,
     );
@@ -190,7 +196,7 @@ pub fn paste_all<T: AsRef<str>>(
     doc: &mut Document,
     origin: ViewId,
     values: &[T],
-    position: editor_core::transform::PastePosition,
+    _position: editor_core::transform::PastePosition,
     count: usize,
     mode: crate::document::Mode,
 ) -> Result<bool, EditError> {
@@ -198,11 +204,20 @@ pub fn paste_all<T: AsRef<str>>(
         doc.text(),
         doc.selection(origin),
         values,
-        position,
+        paste_selection(mode),
         count,
         doc.line_ending,
     );
     commit_paste(doc, origin, pasted, mode)
+}
+
+fn paste_selection(mode: crate::document::Mode) -> editor_core::transform::PasteSelection {
+    use editor_core::transform::PasteSelection;
+    if mode == crate::document::Mode::Insert {
+        PasteSelection::Points
+    } else {
+        PasteSelection::Selected
+    }
 }
 
 fn commit_paste(
@@ -211,7 +226,7 @@ fn commit_paste(
     pasted: Option<(Transaction, Selection)>,
     mode: crate::document::Mode,
 ) -> Result<bool, EditError> {
-    let Some((mut transaction, inserted)) = pasted else {
+    let Some((transaction, inserted)) = pasted else {
         return Ok(false);
     };
     if transaction.changes().is_empty() {
@@ -221,15 +236,12 @@ fn commit_paste(
     if mode == crate::document::Mode::Insert {
         doc.commit_changes();
     }
-    if mode == crate::document::Mode::Normal {
-        transaction = transaction.with_selection(inserted);
-    }
-    apply(doc, &transaction, origin)?;
+    apply(doc, &transaction.with_selection(inserted), origin)?;
     doc.commit_changes();
     Ok(true)
 }
 
-/// Replace nonempty selections with register contents and commit one undo group.
+/// Replace character operands with register contents and commit one undo group.
 /// Returns `Ok(false)` when no replacement is available or no text would change.
 pub fn replace_selection_contents<T: AsRef<str>>(
     doc: &mut Document,
@@ -316,6 +328,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn paste_aliases_use_the_same_line_start_and_insert_leaves_a_point() {
+        use editor_core::transform::PastePosition;
+        for position in [
+            PastePosition::Before,
+            PastePosition::After,
+            PastePosition::Cursor,
+        ] {
+            for (mode, expected) in [
+                (crate::document::Mode::Normal, "#[界\r\n|]#ab"),
+                (crate::document::Mode::Select, "#[界\r\n|]#ab"),
+                (crate::document::Mode::Insert, "界\r\n#[|]#ab"),
+            ] {
+                let (mut doc, view) = document_and_view("a#[|]#b");
+                doc.line_ending = LineEnding::Crlf;
+                assert!(paste(&mut doc, view.id, &["界\n"], position, 1, mode).unwrap());
+                assert_eq!(
+                    test::plain(doc.text().slice(..), doc.selection(view.id)),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn text_edits_and_history_work_without_any_view() {
         let mut doc = crate::document::test_document("abc def\n");
         let edit = Transaction::change(
@@ -374,9 +410,8 @@ pub(crate) mod tests {
                 LineEnding::Crlf,
                 "#[one\r\ntwo\r\nthree\r\nfour|]# #(one\r\ntwo\r\nthree\r\nfour|)#\r\n",
             ),
-            ("foo#[|]#", "x", LineEnding::LF, "foo#[x|]#"),
-            ("#[abc|]#\n", "", LineEnding::LF, "#[\n|]#"),
-            ("#[|]#", "界", LineEnding::LF, "#[界|]#"),
+            ("foo#[|]#界", "x", LineEnding::LF, "foo#[x|]#"),
+            ("#[abc|]#\n", "", LineEnding::LF, "#[|]#\n"),
         ] {
             let (mut doc, view) = document_and_view(input);
             doc.line_ending = line_ending;
@@ -557,6 +592,7 @@ pub mod syntax;
 
 mod transform;
 pub use transform::{
-    continued_line_comment_token, join_selections, move_lines, reflow_selections,
-    reorder_selection_contents, toggle_block_comments, toggle_comments, toggle_line_comments,
+    continued_line_comment_token, join_selections, join_selections_no_space, move_lines,
+    reflow_selections, reorder_selection_contents, toggle_block_comments, toggle_comments,
+    toggle_line_comments,
 };

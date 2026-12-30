@@ -248,14 +248,14 @@ async fn document_edits_preserve_pending_native_undo_groups_and_map_every_split(
     )?;
     let doc = fixture.editor.document(id).unwrap();
     assert_eq!(doc.text().to_string(), "DNabc\n");
-    assert_eq!(doc.selection(second), &Selection::single(4, 5));
-    assert_eq!(doc.selection(first), &Selection::single(2, 3));
+    assert_eq!(doc.selection(second), &Selection::point(4));
+    assert_eq!(doc.selection(first), &Selection::point(2));
     let (view, doc) = current!(fixture.editor);
     assert!(view::editing::undo(doc, view.id));
     assert_eq!(doc.text().to_string(), "Nabc\n");
     assert!(view::editing::undo(doc, view.id));
     assert_eq!(doc.text().to_string(), "abc\n");
-    assert_eq!(doc.selection(view.id), &Selection::single(2, 3));
+    assert_eq!(doc.selection(view.id), &Selection::point(2));
     assert!(view::editing::redo(doc, view.id));
     assert_eq!(doc.text().to_string(), "Nabc\n");
     assert!(view::editing::redo(doc, view.id));

@@ -34,7 +34,17 @@ impl Document {
     }
 
     pub(super) fn update_selection(&mut self, view: ViewId, selection: Selection) {
-        let selection = selection.ensure_invariants(self.buffer.text().slice(..));
+        self.try_update_selection(view, selection)
+            .expect("internal selections must use valid document edges");
+    }
+
+    /// Align and install a selection before notifying observers.
+    pub(super) fn try_update_selection(
+        &mut self,
+        view: ViewId,
+        selection: Selection,
+    ) -> Result<(), editor_core::selection::SelectionBoundsError> {
+        let selection = selection.try_ensure_invariants(self.buffer.text().slice(..))?;
         let changed = self
             .try_selection(view)
             .is_none_or(|current| current != &selection);
@@ -57,5 +67,6 @@ impl Document {
             }
         }
         self.validate_snippet_selection(view, changed);
+        Ok(())
     }
 }

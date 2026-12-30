@@ -315,7 +315,20 @@ pub(crate) fn register_hooks(events: &event::EventHub) {
 #[cfg(test)]
 mod tests {
     use super::matching_documentation;
+    use crate::action::range_owns_diagnostic;
+    use editor_core::Range;
     use lsp_client::lsp;
+
+    #[test]
+    fn diagnostics_belong_to_the_caret_at_their_start_but_not_their_end() {
+        let diagnostic = Range::new(2, 5);
+        assert!(!range_owns_diagnostic(Range::point(1), diagnostic));
+        assert!(range_owns_diagnostic(Range::point(2), diagnostic));
+        assert!(range_owns_diagnostic(Range::point(4), diagnostic));
+        assert!(!range_owns_diagnostic(Range::point(5), diagnostic));
+        assert!(range_owns_diagnostic(Range::point(5), Range::point(5)));
+        assert!(range_owns_diagnostic(Range::new(6, 4), diagnostic));
+    }
 
     #[test]
     fn documentation_selects_one_closest_ancestor_and_respects_kind_boundaries() {

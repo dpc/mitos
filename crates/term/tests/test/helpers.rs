@@ -26,9 +26,13 @@ use view::{current_ref, doc, Editor};
 use workspace::trust::WorkspaceTrust;
 
 #[cfg(windows)]
-use crossterm::event::Event;
+use crossterm::event::{
+    Event, KeyModifiers as NativeModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 #[cfg(not(windows))]
-use termina::event::Event;
+use termina::event::{
+    Event, Modifiers as NativeModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 pub fn screen(app: &TestApplication) -> String {
     app.terminal_backend()
@@ -142,6 +146,27 @@ pub async fn test_key_sequences(
     inputs: Vec<(Option<&str>, Option<&dyn Fn(&TestApplication)>)>,
     should_exit: bool,
 ) -> anyhow::Result<()> {
+    let mut event_inputs = Vec::with_capacity(inputs.len());
+    for (keys, test_fn) in inputs {
+        let events = keys
+            .map(parse_macro)
+            .transpose()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|key| Event::Key(tui::backend::native::adapt(key)))
+            .collect();
+        event_inputs.push((events, test_fn));
+    }
+    test_event_sequences(app, event_inputs, should_exit).await
+}
+
+/// Feed native terminal events, settling the event loop before each assertion.
+#[allow(clippy::type_complexity)]
+pub async fn test_event_sequences(
+    app: &mut TestApplication,
+    inputs: Vec<(Vec<Event>, Option<&dyn Fn(&TestApplication)>)>,
+    should_exit: bool,
+) -> anyhow::Result<()> {
     // Command tests start from a ready fixture. Startup tests exercise input
     // arriving while the initial syntax tree is still being built.
     if app.editor.documents().any(|doc| doc.is_syntax_pending()) {
@@ -153,18 +178,15 @@ pub async fn test_key_sequences(
     let mut rx_stream = UnboundedReceiverStream::new(rx);
     let num_inputs = inputs.len();
 
-    for (i, (in_keys, test_fn)) in inputs.into_iter().enumerate() {
+    for (i, (events, test_fn)) in inputs.into_iter().enumerate() {
         let (view, doc) = current_ref!(app.editor);
         let state = test::plain(doc.text().slice(..), doc.selection(view.id));
 
         log::debug!("executing test with document state:\n\n-----\n\n{}", state);
 
-        if let Some(in_keys) = in_keys {
-            for key_event in parse_macro(in_keys)?.into_iter() {
-                let key = Event::Key(tui::backend::native::adapt(key_event));
-                log::trace!("sending key: {:?}", key);
-                tx.send(Ok(key))?;
-            }
+        for event in events {
+            log::trace!("sending event: {:?}", event);
+            tx.send(Ok(event))?;
         }
 
         let app_exited = !app.event_loop_until_idle(&mut rx_stream).await;
@@ -217,6 +239,21 @@ pub async fn test_key_sequences(
     }
 
     Ok(())
+}
+
+/// Build a bracketed-paste event for the current terminal backend.
+pub fn paste_event(contents: impl Into<String>) -> Event {
+    Event::Paste(contents.into())
+}
+
+/// Build a middle-button release at a screen position.
+pub fn middle_click_event(row: u16, column: u16) -> Event {
+    Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Middle),
+        column,
+        row,
+        modifiers: NativeModifiers::NONE,
+    })
 }
 
 pub async fn test_key_sequence_with_input_text<T: Into<TestCase>>(

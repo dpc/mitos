@@ -6,7 +6,11 @@ use editor_core::Range;
 use event::cancelable_future;
 use futures_util::{future::BoxFuture, FutureExt};
 use lsp_client::{lsp, LanguageServerId, UriExt as _};
-use stdx::{path::find_paths, rope::RopeSliceExt, Url};
+use stdx::{
+    path::find_paths,
+    rope::{RopeExt as _, RopeSliceExt},
+    Url,
+};
 
 use crate::{callbacks::EditorCallbackSender, features::request::SelectionRequest, Editor};
 
@@ -183,7 +187,7 @@ fn literal_targets(doc: &crate::Document, ranges: &[Range]) -> Vec<NavigationTar
         .path()
         .and_then(|path| path.parent())
         .unwrap_or_else(|| std::path::Path::new(""));
-    let paths: Vec<_> = if ranges.len() == 1 && ranges[0].len() == 1 {
+    let paths: Vec<_> = if ranges.len() == 1 && ranges[0].is_empty() {
         let selection = ranges[0];
         let position = text.char_to_byte_idx(selection.cursor(text));
         let start = text
@@ -199,16 +203,60 @@ fn literal_targets(doc: &crate::Document, ranges: &[Range]) -> Vec<NavigationTar
             )
             .min(text.ceil_char_boundary(position + 1000));
         let search = text.slice(start..end);
-        let path = find_paths(search, true)
-            .take_while(|range| start + range.start <= position + 1)
-            .find(|range| position <= start + range.end)
-            .map(|range| search.slice(range).to_string())
-            .unwrap_or_else(|| selection.fragment(text).into_owned());
-        vec![path]
+        let relative_pos = position - start;
+        let is_path_delimiter = |ch| matches!(ch, '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}');
+        let right_is_separator = text
+            .get_char_at(selection.head)
+            .is_some_and(|ch| matches!(ch, ';' | ','));
+        let left_is_separator = selection
+            .head
+            .checked_sub(1)
+            .and_then(|edge| text.get_char_at(edge))
+            .is_some_and(|ch| matches!(ch, ';' | ','));
+        let right_limit = text
+            .get_char_at(selection.head)
+            .filter(|&ch| is_path_delimiter(ch))
+            .map_or(relative_pos, |ch| relative_pos + ch.len_utf8());
+        let left_limit = selection
+            .head
+            .checked_sub(1)
+            .and_then(|edge| text.get_char_at(edge))
+            .filter(|&ch| is_path_delimiter(ch))
+            .map_or(relative_pos, |ch| relative_pos - ch.len_utf8());
+        let candidates: Vec<_> = find_paths(search, true)
+            .take_while(|range| range.start <= right_limit)
+            .filter_map(|mut range| {
+                if right_is_separator {
+                    if range.start == relative_pos {
+                        return None;
+                    }
+                    if range.start < relative_pos && relative_pos < range.end {
+                        range.end = relative_pos;
+                    }
+                }
+                if left_is_separator && range.start < relative_pos && relative_pos < range.end {
+                    range.start = relative_pos;
+                }
+                Some(range)
+            })
+            .filter(|range| left_limit <= range.end)
+            .collect();
+        let contained = candidates
+            .iter()
+            .find(|range| range.start <= relative_pos && relative_pos < range.end);
+        let right = candidates.iter().find(|range| range.start == right_limit);
+        let left = candidates.iter().find(|range| range.end == left_limit);
+        let path = if right_is_separator {
+            left.or(contained).or(right)
+        } else {
+            contained.or(right).or(left)
+        }
+        .map(|range| search.slice(range.clone()).to_string());
+        path.into_iter().collect()
     } else {
         ranges
             .iter()
-            .map(|range| range.fragment(text).trim().to_owned())
+            .map(|range| range.fragment(text).into_owned())
             .filter(|path| !path.is_empty())
             .collect()
     };

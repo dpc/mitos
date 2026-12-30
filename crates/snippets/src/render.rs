@@ -577,8 +577,8 @@ mod conditional_variable_tests {
         let edit = Transaction::change_by_selection(&text, &selection, |range| {
             (range.from(), range.to(), Some("X".into()))
         });
-        let selection = selection.map(edit.changes());
         edit.apply(&mut text);
+        let selection = selection.map(edit.changes(), text.slice(..));
         assert!(!active.map(edit.changes()));
         assert_eq!(text, "known\nX X\n");
         let (final_selection, finished) = active.next_tabstop(&selection);

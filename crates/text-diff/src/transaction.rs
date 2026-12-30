@@ -195,7 +195,7 @@ mod tests {
         for (from, to) in [(8, 8), (suffix, suffix + 8)] {
             assert_eq!(
                 editor_core::Selection::point(from)
-                    .map(change.changes())
+                    .map_no_normalize(change.changes())
                     .primary()
                     .head,
                 to
@@ -222,7 +222,7 @@ mod tests {
         let mut after = before.clone();
         assert!(reflow.apply(&mut after));
         let change = compare_fragments(before.slice(..), &after.to_string());
-        let saved = editor_core::Selection::point(32).map(change.changes());
+        let saved = editor_core::Selection::point(32).map_no_normalize(change.changes());
         assert_eq!(saved.primary().head, 36);
         let mut actual = before.clone();
         assert!(change.apply(&mut actual));
@@ -236,7 +236,7 @@ mod tests {
         let before = Rope::from("// α😀 one\n// 界 two\n");
         let after = "// α😀 one 界 two\r\n";
         let change = compare_fragments(before.slice(..), after);
-        let saved = editor_core::Selection::point(13).map(change.changes());
+        let saved = editor_core::Selection::point(13).map_no_normalize(change.changes());
         assert_eq!(saved.primary().head, 10);
         let mut actual = before.clone();
         assert!(change.apply(&mut actual));

@@ -173,6 +173,19 @@ mod tests {
     use editor_core::{test, LineEnding};
 
     #[tokio::test]
+    async fn surrounding_a_point_at_eof_inserts_an_empty_pair_that_can_be_deleted() {
+        let (mut doc, view) = document_and_view("é#[|]#");
+        add(&mut doc, view.id, Delimiter::Character('(')).unwrap();
+        assert_eq!(doc.text(), "é()");
+        assert_eq!(doc.selection(view.id).primary(), Range::new(1, 3));
+
+        doc.set_selection(view.id, Selection::point(doc.text().len_chars()));
+        delete(&mut doc, view.id, None, 1).unwrap();
+        assert_eq!(doc.text(), "é");
+        assert_eq!(doc.selection(view.id).primary(), Range::point(1));
+    }
+
+    #[tokio::test]
     async fn surrounding_unicode_and_crlf_preserves_selections_and_undo() {
         for (input, delimiter, expected) in [
             (

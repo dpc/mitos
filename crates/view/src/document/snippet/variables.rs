@@ -1,6 +1,5 @@
 //! Snapshot-based document variables for snippet rendering.
 
-use crate::document::Mode;
 use crate::Document;
 
 impl Document {
@@ -10,7 +9,6 @@ impl Document {
         &self,
         text: &editor_core::Rope,
         selection: &editor_core::Selection,
-        mode: Mode,
     ) -> snippets::SnippetRenderCtx {
         use std::borrow::Cow;
         use stdx::rope::RopeExt as _;
@@ -40,9 +38,7 @@ impl Document {
                 let line_index = text.char_to_line_idx(cursor);
                 let value = match name {
                     "TM_SELECTED_TEXT" | "SELECTION" => {
-                        if range.is_empty()
-                            || (mode == Mode::Insert && range.is_single_grapheme(text.slice(..)))
-                        {
+                        if range.is_empty() {
                             return None;
                         }
                         range.fragment(text.slice(..)).into_owned()
@@ -64,7 +60,7 @@ impl Document {
                             .chars()
                             .take_while(|c| editor_core::chars::char_is_word(*c))
                             .count();
-                        if before + after == 0 {
+                        if after == 0 {
                             return None;
                         }
                         text.slice_chars(cursor - before..cursor + after)
@@ -105,16 +101,16 @@ impl Document {
 #[cfg(test)]
 mod variable_tests {
     use super::*;
-    use crate::document::{test_document, Mode};
+    use crate::document::test_document;
     use editor_core::{Range, Selection, Transaction};
 
-    fn expand(doc: &Document, selection: &Selection, body: &str, mode: Mode) -> String {
+    fn expand(doc: &Document, selection: &Selection, body: &str) -> String {
         let snippet = snippets::Snippet::parse(body).unwrap();
         let (transaction, _, _) = snippet.render(
             doc.text(),
             selection,
             |range| (range.from(), range.to()),
-            &mut doc.snippet_ctx(doc.text(), selection, mode),
+            &mut doc.snippet_ctx(doc.text(), selection),
         );
         let mut text = doc.text().clone();
         transaction.apply(&mut text);
@@ -129,28 +125,17 @@ mod variable_tests {
             expand(
                 &doc,
                 &selection,
-                "[$TM_SELECTED_TEXT:$TM_LINE_INDEX:$TM_LINE_NUMBER:$CURSOR_INDEX:$CURSOR_NUMBER]",
-                Mode::Select
+                "[$TM_SELECTED_TEXT:$TM_LINE_INDEX:$TM_LINE_NUMBER:$CURSOR_INDEX:$CURSOR_NUMBER]"
             ),
             "[αβ:0:1:0:1]\r\n[世界:1:2:1:2]\r\n"
         );
         assert_eq!(
-            expand(
-                &doc,
-                &Selection::single(0, 1),
-                "<$TM_SELECTED_TEXT>",
-                Mode::Select
-            ),
+            expand(&doc, &Selection::single(0, 1), "<$TM_SELECTED_TEXT>"),
             "<α>β\r\n世界\r\n"
         );
         assert_eq!(
-            expand(
-                &doc,
-                &Selection::single(0, 1),
-                "<${TM_SELECTED_TEXT:empty}>",
-                Mode::Insert
-            ),
-            "<empty>β\r\n世界\r\n"
+            expand(&doc, &Selection::point(0), "<${TM_SELECTED_TEXT:empty}>"),
+            "<empty>αβ\r\n世界\r\n"
         );
     }
 
@@ -161,8 +146,7 @@ mod variable_tests {
             expand(
                 &doc,
                 &Selection::point(7),
-                "$TM_CURRENT_LINE|$TM_CURRENT_WORD",
-                Mode::Insert
+                "$TM_CURRENT_LINE|$TM_CURRENT_WORD"
             ),
             "hello 世hello 世界|世界界\r\n\r\n"
         );
@@ -170,8 +154,7 @@ mod variable_tests {
             expand(
                 &doc,
                 &Selection::point(10),
-                "${TM_CURRENT_WORD:empty}|$TM_LINE_NUMBER",
-                Mode::Insert
+                "${TM_CURRENT_WORD:empty}|$TM_LINE_NUMBER"
             ),
             "hello 世界\r\nempty|2\r\n"
         );
@@ -181,7 +164,7 @@ mod variable_tests {
     async fn missing_file_variables_use_defaults_and_transforms_use_empty_input() {
         let doc = test_document("\n");
         assert_eq!(expand(&doc, &Selection::point(0),
-            "${TM_FILENAME:untitled}|${UNKNOWN:fallback}|${TM_FILENAME/^$/missing/}|${TM_FILENAME}", Mode::Normal),
+            "${TM_FILENAME:untitled}|${UNKNOWN:fallback}|${TM_FILENAME/^$/missing/}|${TM_FILENAME}"),
             "untitled|fallback|missing|\n");
     }
     #[tokio::test]
@@ -197,7 +180,7 @@ mod variable_tests {
             view.id,
         )
         .unwrap();
-        let mut context = doc.snippet_ctx(&text, &selection, Mode::Select);
+        let mut context = doc.snippet_ctx(&text, &selection);
         assert_eq!((context.resolve_var)("TM_SELECTED_TEXT", 0).unwrap(), "old");
         assert_eq!((context.resolve_var)("TM_CURRENT_LINE", 0).unwrap(), "old");
     }
@@ -214,7 +197,7 @@ mod variable_tests {
             doc.text(),
             &selection,
             |range| if range.head <= 2 { (0, 2) } else { (3, 5) },
-            &mut doc.snippet_ctx(doc.text(), &selection, Mode::Insert),
+            &mut doc.snippet_ctx(doc.text(), &selection),
         );
         let mut text = doc.text().clone();
         transaction.apply(&mut text);

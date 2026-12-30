@@ -1,7 +1,8 @@
 //! Structural selections from syntax trees and matched pairs.
 use crate::{surround, syntax, Syntax};
 use editor_core::{
-    graphemes::next_grapheme_boundary, textobject::TextObject, Range, RopeSlice, SmallVec,
+    graphemes::next_grapheme_boundary, selection::byte_range_at_edge, textobject::TextObject,
+    Range, RopeSlice, SmallVec,
 };
 
 /// Convert a capture without selecting CRLF when a comment grammar includes only CR.
@@ -101,15 +102,19 @@ pub fn textobject_treesitter(
     loader: &syntax::Loader,
     _count: usize,
 ) -> Range {
-    let byte_pos = slice.char_to_byte_idx(range.cursor(slice));
-    let capture_name = format!("{}.{}", object_name, textobject); // eg. function.inner
+    let Ok(span) = byte_range_at_edge(slice, range.cursor(slice)) else {
+        return range;
+    };
+    if span.is_empty() {
+        return range;
+    }
+    let byte_pos = span.start;
+    let capture_name = format!("{object_name}.{textobject}");
     let len = slice.len();
 
-    // try the innermost layer first, then fall back to its parents
-    // an injected language might not define the requested textobject
-    let layers: Vec<_> = syntax
-        .layers_for_byte_range(byte_pos as u32, byte_pos as u32)
-        .collect();
+    // Try the innermost layer first, then fall back to its parents.
+    // An injected language might not define the requested text object.
+    let layers: Vec<_> = syntax.layers_for_byte_span(span).collect();
     layers
         .into_iter()
         .rev()
@@ -124,7 +129,7 @@ pub fn textobject_treesitter(
 
             let start_byte = node.start_byte();
             let end_byte = node.end_byte();
-            if start_byte >= len || end_byte >= len {
+            if start_byte > end_byte || end_byte > len {
                 return None;
             }
 
@@ -147,12 +152,14 @@ pub fn textobject_treesitter_ranges(
         return SmallVec::new();
     };
 
-    let from = text.char_to_byte_idx(range.from()) as u32;
-    let to = text.char_to_byte_idx(range.to()) as u32;
-    // Syntax layer ranges use an inclusive end while editor ranges use an exclusive end.
-    let end = if to > from { to - 1 } else { to };
-    let layer = syntax.layer_for_byte_range(from, end);
-    let root = syntax.tree_for_byte_range(from, end).root_node();
+    let (from, to) = range.into_byte_range(text);
+    let Some(layer) = syntax.layer_for_byte_span(from..to) else {
+        return SmallVec::new();
+    };
+    let Some(tree) = syntax.layer(layer).tree() else {
+        return SmallVec::new();
+    };
+    let root = tree.root_node();
     let Some(textobject_query) = loader.textobject_query(syntax.layer(layer).language) else {
         return SmallVec::new();
     };
@@ -167,7 +174,7 @@ pub fn textobject_treesitter_ranges(
         .filter_map(|node| {
             let start_byte = node.start_byte();
             let end_byte = node.end_byte();
-            if start_byte > text.len() || end_byte > text.len() {
+            if start_byte > end_byte || end_byte > text.len() {
                 return None;
             }
 
@@ -181,6 +188,27 @@ pub fn textobject_treesitter_ranges(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tree_sitter_object_may_end_at_eof_but_does_not_fall_back_there() {
+        let loader = crate::loader::default_lang_loader(::loader::syntax::Resources::default());
+        let doc = Rope::from("fn f() {}");
+        let text = doc.slice(..);
+        let syntax = Syntax::new(text, loader.language_for_name("rust").unwrap(), &loader).unwrap();
+        let object_at = |edge| {
+            textobject_treesitter(
+                text,
+                Range::point(edge),
+                Around,
+                "function",
+                &syntax,
+                &loader,
+                1,
+            )
+        };
+        assert_eq!(object_at(0), Range::new(0, doc.len_chars()));
+        assert_eq!(object_at(doc.len_chars()), Range::point(doc.len_chars()));
+    }
+
     #[test]
     fn comment_textobject_falls_back_from_injected_comment_language() {
         let loader = crate::loader::default_lang_loader(::loader::syntax::Resources::default());
@@ -212,13 +240,12 @@ mod tests {
     fn closest_pair_surround() {
         use editor_core::test;
 
-        // The first case records the current behavior on the opening pair at buffer start.
         let cases = [
             (
                 "#[(|]#something)",
                 1,
-                "#[(|]#something)",
-                "#[(|]#something)",
+                "(#[something|]#)",
+                "#[(something)|]#",
             ),
             (
                 "some (#[t|]#ext) here",
@@ -371,13 +398,13 @@ mod tests {
                 "samexx 'single' surround pairs",
                 vec![
                     (3, Inside, (3, 3), '\'', 1),
-                    (7, Inside, (7, 7), '\'', 1),
+                    (7, Inside, (8, 14), '\'', 1),
                     (10, Inside, (8, 14), '\'', 1),
-                    (14, Inside, (14, 14), '\'', 1),
+                    (14, Inside, (8, 14), '\'', 1),
                     (3, Around, (3, 3), '\'', 1),
-                    (7, Around, (7, 7), '\'', 1),
+                    (7, Around, (7, 15), '\'', 1),
                     (10, Around, (7, 15), '\'', 1),
-                    (14, Around, (14, 14), '\'', 1),
+                    (14, Around, (7, 15), '\'', 1),
                 ],
             ),
             (
@@ -386,13 +413,13 @@ mod tests {
                     (0, Inside, (1, 35), '(', 1),
                     (6, Inside, (1, 35), ')', 1),
                     (8, Inside, (9, 25), '(', 1),
-                    (8, Inside, (9, 35), ')', 2),
+                    (8, Inside, (1, 35), ')', 2),
                     (20, Inside, (9, 25), '(', 2),
                     (20, Inside, (1, 35), ')', 3),
                     (0, Around, (0, 36), '(', 1),
                     (6, Around, (0, 36), ')', 1),
                     (8, Around, (8, 26), '(', 1),
-                    (8, Around, (8, 36), ')', 2),
+                    (8, Around, (0, 36), ')', 2),
                     (20, Around, (8, 26), '(', 2),
                     (20, Around, (0, 36), ')', 3),
                 ],

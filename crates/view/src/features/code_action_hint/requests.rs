@@ -12,7 +12,7 @@ use tokio_stream::StreamExt;
 
 use crate::features::{debounce::debounce, request::SelectionRequest};
 use crate::{
-    action::code_actions_for_range_filtered,
+    action::{code_actions_for_range_filtered, range_owns_diagnostic},
     callbacks::EditorCallbackSender,
     events::{
         ConfigDidChange, DiagnosticsDidChange, DocumentDidChange, DocumentDidOpen,
@@ -84,7 +84,10 @@ fn request_code_action_hint(editor: &mut Editor, doc_id: DocumentId, view_id: Vi
     // including buffers without an attached language server.
     let has_spelling_action = doc.diagnostics().iter().any(|diagnostic| {
         diagnostic.provider == DiagnosticProvider::Spelling
-            && range.overlaps(&Range::new(diagnostic.range.start, diagnostic.range.end))
+            && range_owns_diagnostic(
+                range,
+                Range::new(diagnostic.range.start, diagnostic.range.end),
+            )
     });
     let requests = code_actions_for_range_filtered(
         doc,

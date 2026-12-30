@@ -4,7 +4,7 @@ use crate::{
     editor::{tests::editor, Action},
     Document, Editor,
 };
-use editor_core::{test, transform::PastePosition, LineEnding, Rope, Transaction};
+use editor_core::{test, transform::PastePosition, LineEnding, Rope, Selection, Transaction};
 
 fn assert_text(editor: &Editor, expected: &str) {
     let (view, doc) = current_ref!(editor);
@@ -24,10 +24,33 @@ async fn yanks_resolve_selection_order_primary_and_joined_values() {
         .map(|v| v.into_owned())
         .collect();
     assert_eq!(values, ["é", "界"]);
-    editor.yank_primary_selection('b').unwrap();
+    assert!(editor.yank_primary_selection('b').unwrap());
     assert_eq!(editor.first_register_value('b').as_deref(), Some("界"));
     assert_eq!(editor.yank_joined_selections('c', "\r\n").unwrap(), 2);
     assert_eq!(editor.first_register_value('c').as_deref(), Some("é\r\n界"));
+}
+
+#[tokio::test]
+async fn character_operations_use_the_next_grapheme_and_do_nothing_at_eof() {
+    let (mut editor, _store) = editor("a#[|]#👩‍💻b#(|)#");
+    assert_eq!(editor.yank_selections('a').unwrap(), 2);
+    let values: Vec<_> = editor
+        .read_register('a')
+        .unwrap()
+        .map(|value| value.into_owned())
+        .collect();
+    assert_eq!(values, ["👩‍💻", ""]);
+    editor.delete_selections(Some('a')).unwrap();
+    assert_text(&editor, "a#[|]#b#(|)#");
+
+    let (view, doc) = current!(editor);
+    doc.set_selection(view.id, Selection::point(doc.text().len_chars()));
+    assert_eq!(editor.yank_selections('a').unwrap(), 0);
+    assert!(!editor.yank_primary_selection('a').unwrap());
+    editor.change_selections(Some('a'), 1).unwrap();
+    assert_eq!(editor.mode(), Mode::Normal);
+    assert_eq!(editor.first_register_value('a').as_deref(), Some("👩‍💻"));
+    assert_text(&editor, "ab#[|]#");
 }
 
 #[tokio::test]
@@ -38,6 +61,8 @@ async fn failed_register_writes_leave_text_selections_mode_and_history_alone() {
             .registers
             .set_clipboard_backend(Box::new(FailingClipboard));
         editor.set_mode(Mode::Select);
+        let (view, doc) = current!(editor);
+        doc.set_selection(view.id, Selection::single(3, 0));
         assert!(editor.change_selections(Some(register), 1).is_err());
         assert_eq!(editor.mode(), Mode::Select);
         assert_text(&editor, "#[|abc]#\n");
@@ -60,11 +85,11 @@ async fn rejected_edits_do_not_overwrite_registers_or_change_mode() {
     )
     .with_readonly_name("adapter source".into());
     let id = editor.new_file_from_document(Action::Replace, readonly);
+    editor.set_mode(Mode::Select);
     editor
         .document_mut(id)
         .unwrap()
         .set_selection(view_id, selection);
-    editor.set_mode(Mode::Select);
     editor.registers.write('a', vec!["saved".into()]).unwrap();
     assert!(editor.delete_selections(Some('a')).is_err());
     assert!(editor.change_selections(Some('a'), 1).is_err());
@@ -84,7 +109,7 @@ async fn linewise_change_and_its_yank_share_one_undo_group() {
         current!(editor).1.line_ending = ending;
         editor.change_selections(Some('a'), 1).unwrap();
         assert_eq!(editor.mode(), Mode::Insert);
-        assert_text(&editor, &format!("#[{newline}|]#three{newline}"));
+        assert_text(&editor, &format!("#[|]#{newline}three{newline}"));
         assert_eq!(
             editor.first_register_value('a').as_deref(),
             Some(format!("one{newline}two{newline}").as_str())
@@ -106,20 +131,22 @@ async fn deletion_without_yanking_preserves_saved_registers() {
     let (mut editor, _store) = editor("#[|abc]#\n");
     editor.registers.write('a', vec!["saved".into()]).unwrap();
     editor.set_mode(Mode::Select);
+    let (view, doc) = current!(editor);
+    doc.set_selection(view.id, Selection::single(3, 0));
     editor.delete_selections(None).unwrap();
     assert_eq!(editor.mode(), Mode::Normal);
     assert_eq!(editor.first_register_value('a').as_deref(), Some("saved"));
-    assert_text(&editor, "#[\n|]#");
+    assert_text(&editor, "#[|]#\n");
 }
 
 #[tokio::test]
 async fn contextual_register_paste_and_replacement_work_without_a_frontend() {
     let (mut editor, _store) = editor("#[|é]#\n");
     assert!(editor.paste_register('.', PastePosition::After, 1).unwrap());
-    assert_text(&editor, "é#[|é]#\n");
+    assert_text(&editor, "#[|é]#é\n");
     editor.registers.write('a', vec!["界".into()]).unwrap();
     assert!(editor.replace_from_register('a', 2).unwrap());
-    assert_text(&editor, "é#[|界界]#\n");
+    assert_text(&editor, "#[|界界]#é\n");
     let (view, doc) = current!(editor);
     assert!(editing::undo(doc, view.id));
     assert_eq!(doc.text(), "éé\n");

@@ -5,10 +5,7 @@ use lsp_client::{lsp, OffsetEncoding};
 use snippets::{RenderedSnippet, Snippet};
 
 use super::ApplyEditErrorKind;
-use crate::{
-    document::Mode, language_servers::edits::generate_transaction_from_edits, Document, Editor,
-    ViewId,
-};
+use crate::{language_servers::edits::generate_transaction_from_edits, Document, Editor, ViewId};
 
 pub(super) struct Prepared {
     pub(super) transaction: Transaction,
@@ -105,13 +102,7 @@ pub(super) fn prepare(
             let snippet =
                 Snippet::parse(&edit.snippet.value).map_err(ApplyEditErrorKind::InvalidSnippet)?;
             let selection = Selection::single(bounds.from(), bounds.to());
-            let mut context = editor.snippet_context_with_mode(
-                doc,
-                doc.text(),
-                &selection,
-                &snippet,
-                Mode::Select,
-            );
+            let mut context = editor.snippet_context(doc, doc.text(), &selection, &snippet);
             let (transaction, _, mut rendered) = snippet.render(
                 doc.text(),
                 &selection,

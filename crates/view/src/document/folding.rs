@@ -786,7 +786,7 @@ mod tests {
         let (mut doc, view, other) = fixture("header\nhidden\nlast\nnext", None);
         doc.set_selection(
             view.id,
-            Selection::single(0, doc.text().line_to_char_idx(3)),
+            Selection::single(doc.text().line_to_char_idx(3), 0),
         );
         doc.fold(view.id, FoldAction::Selection);
         let before = doc.folded_ranges(view.id).to_vec();
@@ -862,7 +862,7 @@ mod tests {
         let (mut doc, view, _) = fixture("header\nhidden\nlast\nnext", None);
         doc.set_selection(
             view.id,
-            Selection::single(0, doc.text().line_to_char_idx(3)),
+            Selection::single(doc.text().line_to_char_idx(3), 0),
         );
         doc.fold(view.id, FoldAction::Selection);
         let before = doc.folded_ranges(view.id).to_vec();

@@ -228,10 +228,10 @@ impl Editor {
             .iter()
             .filter(|diagnostic| {
                 diagnostic.provider == DiagnosticProvider::Spelling
-                    && selection.overlaps(&editor_core::Range::new(
-                        diagnostic.range.start,
-                        diagnostic.range.end,
-                    ))
+                    && crate::action::range_owns_diagnostic(
+                        selection,
+                        editor_core::Range::new(diagnostic.range.start, diagnostic.range.end),
+                    )
             })
             .map(|diagnostic| {
                 let range = diagnostic.range;

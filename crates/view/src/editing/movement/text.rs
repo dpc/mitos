@@ -3,7 +3,7 @@
 use editor_core::{
     graphemes,
     line_ending::line_end_char_index,
-    movement::{self, Direction, Movement},
+    movement::{self, DestinationMotion, Direction, Movement},
 };
 use stdx::rope::{RopeExt as _, RopeSliceExt as _};
 
@@ -28,59 +28,52 @@ pub enum TextMotion {
 }
 
 /// Move or extend every selection, then publish normalized selections once.
-/// Word movement retains the word-selection semantics of the underlying motion;
-/// extension keeps the original anchor. A zero count leaves selections untouched.
+/// Linear motions select the text crossed; relocation leaves points.
+/// Extension keeps the original anchor. A zero count leaves selections untouched.
 pub fn move_text(
     doc: &mut Document,
     view: ViewId,
     motion: TextMotion,
     count: usize,
     behaviour: Movement,
+    shape: DestinationMotion,
 ) {
     if count == 0 {
         return;
     }
     let text = doc.text().slice(..);
-    let selection = doc.selection(view).clone().transform(|range| match motion {
-        TextMotion::Character(direction) => {
-            movement::move_horizontally(text, range, direction, count, behaviour)
-        }
-        TextMotion::Paragraph(Direction::Forward) => {
-            movement::move_next_paragraph(text, range, count, behaviour)
-        }
-        TextMotion::Paragraph(Direction::Backward) => {
-            movement::move_prev_paragraph(text, range, count, behaviour)
-        }
-        TextMotion::Word(motion) => {
-            let word = movement::move_word(text, range, count, motion);
-            if behaviour == Movement::Extend {
-                range.put_cursor(text, word.cursor(text), true)
-            } else {
-                word
+    let selection = doc.selection(view).clone().transform(|range| {
+        let position = match motion {
+            TextMotion::Character(direction) => {
+                movement::move_horizontally(text, range, direction, count, behaviour).head
             }
-        }
-        TextMotion::LineBoundary(boundary) => {
-            let line = range.cursor_line(text);
-            let start = text.line_to_char_idx(line);
-            let position = match boundary {
-                LineBoundary::Start => start,
-                LineBoundary::End => {
-                    graphemes::prev_grapheme_boundary(text, line_end_char_index(&text, line))
-                        .max(start)
+            TextMotion::Paragraph(Direction::Forward) => {
+                movement::move_next_paragraph(text, range, count, behaviour).head
+            }
+            TextMotion::Paragraph(Direction::Backward) => {
+                movement::move_prev_paragraph(text, range, count, behaviour).head
+            }
+            TextMotion::Word(motion) => movement::move_word(text, range, count, motion).head,
+            TextMotion::LineBoundary(boundary) => {
+                let line = range.cursor_line(text);
+                let start = text.line_to_char_idx(line);
+                match boundary {
+                    LineBoundary::Start => start,
+                    LineBoundary::End => line_end_char_index(&text, line),
+                    LineBoundary::Ending => text.line_to_char_idx(line + 1),
+                    LineBoundary::FirstNonWhitespace => {
+                        let Some(offset) = text
+                            .line(line, stdx::rope::LINE_TYPE)
+                            .first_non_whitespace_char()
+                        else {
+                            return range;
+                        };
+                        graphemes::ensure_grapheme_boundary_prev(text, start + offset)
+                    }
                 }
-                LineBoundary::Ending => line_end_char_index(&text, line),
-                LineBoundary::FirstNonWhitespace => {
-                    let Some(offset) = text
-                        .line(line, stdx::rope::LINE_TYPE)
-                        .first_non_whitespace_char()
-                    else {
-                        return range;
-                    };
-                    start + offset
-                }
-            };
-            range.put_cursor(text, position, behaviour == Movement::Extend)
-        }
+            }
+        };
+        shape.apply(range, position, behaviour)
     });
     doc.set_selection(view, selection);
 }
@@ -98,8 +91,8 @@ mod tests {
             let original = doc.selection(view.id).clone();
             for (boundary, expected) in [
                 (LineBoundary::Start, 0),
-                (LineBoundary::End, 5),
-                (LineBoundary::Ending, 6),
+                (LineBoundary::End, 6),
+                (LineBoundary::Ending, 6 + ending.len()),
                 (LineBoundary::FirstNonWhitespace, 2),
             ] {
                 doc.set_selection(view.id, original.clone());
@@ -109,6 +102,7 @@ mod tests {
                     TextMotion::LineBoundary(boundary),
                     1,
                     Movement::Move,
+                    DestinationMotion::LinearSelecting,
                 );
                 assert_eq!(
                     doc.selection(view.id)
@@ -134,6 +128,7 @@ mod tests {
             TextMotion::LineBoundary(LineBoundary::Start),
             1,
             Movement::Extend,
+            DestinationMotion::LinearSelecting,
         );
         assert_eq!(
             doc.selection(view.id),
@@ -146,16 +141,30 @@ mod tests {
         let (mut doc, view) = document_and_view("#[|o]#ne two three\n");
         let original = doc.selection(view.id).clone();
         let motion = TextMotion::Word(WordMotionTarget::NextWordStart);
-        move_text(&mut doc, view.id, motion, 2, Movement::Move);
+        move_text(
+            &mut doc,
+            view.id,
+            motion,
+            2,
+            Movement::Move,
+            DestinationMotion::LinearSelecting,
+        );
         assert_eq!(
             doc.selection(view.id)
                 .primary()
                 .cursor(doc.text().slice(..)),
-            7
+            8
         );
         doc.set_selection(view.id, original);
-        move_text(&mut doc, view.id, motion, 2, Movement::Extend);
-        assert_eq!(doc.selection(view.id), &Selection::single(0, 8));
+        move_text(
+            &mut doc,
+            view.id,
+            motion,
+            2,
+            Movement::Extend,
+            DestinationMotion::LinearSelecting,
+        );
+        assert_eq!(doc.selection(view.id), &Selection::single(1, 8));
     }
 
     #[tokio::test]
@@ -168,6 +177,7 @@ mod tests {
             TextMotion::LineBoundary(LineBoundary::FirstNonWhitespace),
             1,
             Movement::Move,
+            DestinationMotion::LinearSelecting,
         );
         assert_eq!(doc.selection(view.id), &original);
         move_text(
@@ -176,6 +186,7 @@ mod tests {
             TextMotion::Character(Direction::Forward),
             0,
             Movement::Extend,
+            DestinationMotion::LinearSelecting,
         );
         assert_eq!(doc.selection(view.id), &original);
     }

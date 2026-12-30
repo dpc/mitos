@@ -21,9 +21,8 @@ pub fn rotate_primary(selection: &Selection, direction: Direction, count: usize)
     selection
 }
 
-/// Trim surrounding whitespace, dropping empty ranges. If none remain,
-/// retain the primary cursor so a selection is always nonempty.
-pub fn trim(text: RopeSlice, selection: &Selection) -> Selection {
+/// Trim surrounding whitespace and return the remaining nonempty ranges.
+pub fn trim(text: RopeSlice, selection: &Selection) -> Option<Selection> {
     let ranges: SmallVec<[Range; 1]> = selection
         .iter()
         .filter_map(|range| {
@@ -44,10 +43,9 @@ pub fn trim(text: RopeSlice, selection: &Selection) -> Selection {
             .iter()
             .position(|range| range.overlaps(&primary))
             .unwrap_or(ranges.len() - 1);
-        Selection::new(ranges, idx)
+        Some(Selection::new(ranges, idx))
     } else {
-        let cursor = selection.primary().cursor(text);
-        Selection::single(cursor, cursor)
+        None
     }
 }
 
@@ -67,19 +65,10 @@ pub fn copy_on_line(
     for range in selection.iter() {
         let is_primary = *range == selection.primary();
 
-        // The range is always head exclusive
-        let (head, anchor) = if range.anchor < range.head {
-            (range.head - 1, range.anchor)
-        } else {
-            (range.head, range.anchor.saturating_sub(1))
-        };
-
-        let head_pos = line_cell_coords_at_pos(text, head, tab_width);
-        let anchor_pos = line_cell_coords_at_pos(text, anchor, tab_width);
-
-        let height = std::cmp::max(head_pos.row, anchor_pos.row)
-            - std::cmp::min(head_pos.row, anchor_pos.row)
-            + 1;
+        let head_pos = line_cell_coords_at_pos(text, range.head, tab_width);
+        let anchor_pos = line_cell_coords_at_pos(text, range.anchor, tab_width);
+        let (first_line, last_line) = range.line_range(text);
+        let height = last_line - first_line + 1;
 
         if is_primary {
             primary_index = ranges.len();
@@ -87,18 +76,17 @@ pub fn copy_on_line(
         ranges.push(*range);
 
         let mut sels = 0;
-        let mut i = 0;
-        while sels < count {
-            let offset = (i + 1) * height;
-
-            let anchor_row = match direction {
-                Direction::Forward => anchor_pos.row + offset,
-                Direction::Backward => anchor_pos.row.saturating_sub(offset),
+        for offset in (height..text.len_lines(stdx::rope::LINE_TYPE)).step_by(height) {
+            if sels == count {
+                break;
+            }
+            let shift = |row: usize| match direction {
+                Direction::Forward => row.checked_add(offset),
+                Direction::Backward => row.checked_sub(offset),
             };
-
-            let head_row = match direction {
-                Direction::Forward => head_pos.row + offset,
-                Direction::Backward => head_pos.row.saturating_sub(offset),
+            let (Some(anchor_row), Some(head_row)) = (shift(anchor_pos.row), shift(head_pos.row))
+            else {
+                break;
             };
 
             if anchor_row >= text.len_lines(stdx::rope::LINE_TYPE)
@@ -119,16 +107,9 @@ pub fn copy_on_line(
                 if is_primary {
                     primary_index = ranges.len();
                 }
-                // This is Range::new(anchor, head), but it will place the cursor on the correct column
-                ranges.push(Range::point(anchor).put_cursor(text, head, true));
+                ranges.push(Range::new(anchor, head));
                 sels += 1;
             }
-
-            if anchor_row == 0 && head_row == 0 {
-                break;
-            }
-
-            i += 1;
         }
     }
 
@@ -336,14 +317,14 @@ mod tests {
     }
 
     #[test]
-    fn trimming_preserves_direction_and_keeps_a_primary_cursor() {
+    fn trimming_preserves_direction_and_drops_empty_operands() {
         let text = Rope::from("  λ  \t ");
         assert_eq!(
             trim(text.slice(..), &Selection::single(5, 0)),
-            Selection::single(3, 2)
+            Some(Selection::single(3, 2))
         );
         let selection = Selection::new(smallvec![Range::new(0, 2), Range::new(5, 7)], 1);
-        assert_eq!(trim(text.slice(..), &selection), Selection::single(6, 6));
+        assert_eq!(trim(text.slice(..), &selection), None);
     }
 
     #[test]

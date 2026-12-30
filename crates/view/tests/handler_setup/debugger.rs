@@ -2004,7 +2004,7 @@ async fn delayed_stopped_frames_respect_intervening_editor_navigation_and_input(
         let (view, doc) = current_ref!(f.editor);
         if interaction == "unchanged" {
             assert_eq!(doc.path(), Some(source.as_path()));
-            assert_eq!(doc.selection(view.id), &Selection::single(0, 1));
+            assert_eq!(doc.selection(view.id), &Selection::point(0));
         } else {
             assert_eq!(
                 (
@@ -2299,9 +2299,20 @@ async fn stack_navigation_selects_unicode_source_ranges_and_ignores_unknown_line
         let (view, doc) = view::current_ref!(f.editor);
         assert_eq!(
             doc.selection(view.id),
-            &editor_core::Selection::single(1, 2)
+            &editor_core::Selection::single(2, 1)
         );
         assert_eq!(doc.text().slice_chars(1..2).to_string(), "😀");
+
+        f.editor.enter_select_mode();
+        frame.column = 1;
+        frame.end_column = Some(5);
+        view::handlers::dap::jump_to_stack_frame(&mut f.editor, &frame);
+        let (view, doc) = view::current_ref!(f.editor);
+        assert_eq!(
+            doc.selection(view.id),
+            &editor_core::Selection::single(1, 0)
+        );
+
         frame.column = usize::MAX;
         frame.end_column = None;
         view::handlers::dap::jump_to_stack_frame(&mut f.editor, &frame);

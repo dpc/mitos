@@ -23,7 +23,7 @@ use tui::widgets::{Row, StatefulWidget, Table, TableState, Widget};
 use ui_core::input::KeyEvent;
 use ui_core::keyboard::{KeyCode, KeyModifiers};
 use ui_core::keymap::{KeymapState, Lookup};
-use view::document::Mode;
+use view::graphics::CursorKind;
 use view::register::SearchHistoryEntry;
 
 use editor_core::{
@@ -1139,8 +1139,7 @@ impl Component for Prompt {
         true
     }
 
-    fn cursor(&self, area: Rect, cx: &DrawContext) -> Cursor {
-        let editor = cx.editor;
+    fn cursor(&self, area: Rect, _cx: &DrawContext) -> Cursor {
         if area.is_empty() || self.line_area.is_empty() {
             return Cursor::Hidden;
         }
@@ -1170,7 +1169,7 @@ impl Component for Prompt {
 
         Cursor::Native(
             (col as u16, area.y + line as u16).into(),
-            Mode::Insert.cursor_shape(&editor.config().cursor.shape),
+            CursorKind::Bar,
             None,
         )
     }

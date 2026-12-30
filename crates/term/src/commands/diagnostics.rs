@@ -232,10 +232,11 @@ fn jump_to_diagnostic(editor: &mut Editor, location: &DiagnosticLocation, action
             editor.switch(*doc_id, action);
             let (view, doc) = current!(editor);
             let len = doc.text().len_chars();
-            // Flip the selection so the cursor sits at the start of the diagnostic.
-            let anchor = range.end.min(len);
-            let head = range.start.min(len);
-            doc.set_selection(view.id, Selection::single(anchor, head));
+            if range.start > range.end || range.end > len {
+                return;
+            }
+            // A picker jump arrives at the start of its target.
+            doc.set_selection(view.id, Selection::single(range.end, range.start));
             if action.align_view(view, doc.id()) {
                 align_view(doc, view, Align::Center);
             }

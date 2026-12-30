@@ -26,6 +26,47 @@ pub fn find_matching_bracket(syntax: &Syntax, doc: RopeSlice, pos: usize) -> Opt
     find_pair(syntax, doc, pos, false)
 }
 
+/// Finds a bracket adjacent to an edge, checking right before left.
+///
+/// This is the brace-specific D8 exception to ordinary right-affinity lookup.
+#[must_use]
+pub fn find_matching_bracket_at_edge(
+    syntax: Option<&Syntax>,
+    doc: RopeSlice,
+    edge: usize,
+) -> Option<usize> {
+    editor_core::selection::adjacent_char_positions(doc, edge)
+        .ok()?
+        .find_map(|pos| {
+            syntax.map_or_else(
+                || find_matching_bracket_plaintext(doc, pos),
+                |syntax| find_matching_bracket(syntax, doc, pos),
+            )
+        })
+}
+
+/// Finds a bracket or surrounding pair adjacent to an edge, right first.
+#[must_use]
+pub fn find_matching_bracket_fuzzy_at_edge(
+    syntax: Option<&Syntax>,
+    doc: RopeSlice,
+    edge: usize,
+) -> Option<usize> {
+    if let Some(matched) = editor_core::selection::adjacent_char_positions(doc, edge)
+        .ok()?
+        .find_map(|pos| {
+            syntax.map_or_else(
+                || find_matching_bracket_plaintext(doc, pos),
+                |syntax| find_matching_bracket(syntax, doc, pos),
+            )
+        })
+    {
+        return Some(matched);
+    }
+    doc.get_char_at(edge)?;
+    syntax.and_then(|syntax| find_matching_bracket_fuzzy(syntax, doc, edge))
+}
+
 // Returns the position of the bracket that is closing the current scope.
 //
 // If the cursor is on an opening or closing bracket, the function
@@ -47,9 +88,8 @@ fn find_pair(
     pos_: usize,
     traverse_parents: bool,
 ) -> Option<usize> {
-    let pos = doc.char_to_byte_idx(pos_) as u32;
-
-    let mut node = syntax.descendant_for_byte_range(pos, pos + 1)?;
+    let span = editor_core::selection::byte_range_at_edge(doc, pos_).ok()?;
+    let mut node = syntax.descendant_for_byte_span(span.clone())?;
 
     loop {
         if node.is_named() && node.child_count() >= 2 {
@@ -110,7 +150,7 @@ fn find_pair(
         };
         node = parent;
     }
-    let node = syntax.named_descendant_for_byte_range(pos, pos + 1)?;
+    let node = syntax.named_descendant_for_byte_span(span)?;
     if node.child_count() != 0 {
         return None;
     }
@@ -173,10 +213,23 @@ fn as_open_pair(doc: RopeSlice, node: &Node) -> Option<(char, char)> {
 
 /// If node is a single char return it (and its char position)
 fn as_char(doc: RopeSlice, node: &Node) -> Option<(usize, char)> {
-    // TODO: multi char/non ASCII pairs
-    if node.byte_range().len() != 1 {
-        return None;
+    let byte_range = node.byte_range();
+    let start = doc.try_byte_to_char_idx(byte_range.start as usize).ok()?;
+    let end = doc.try_byte_to_char_idx(byte_range.end as usize).ok()?;
+    (end == start + 1).then(|| (start, doc.char_at(start)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_edge_lookup_checks_right_then_left_and_accepts_eof() {
+        let text: RopeSlice = "()[]".into();
+        assert_eq!(find_matching_bracket_at_edge(None, text, 0), Some(1));
+        assert_eq!(find_matching_bracket_at_edge(None, text, 1), Some(0));
+        assert_eq!(find_matching_bracket_at_edge(None, text, 2), Some(3));
+        assert_eq!(find_matching_bracket_at_edge(None, text, 4), Some(2));
+        assert_eq!(find_matching_bracket_at_edge(None, text, 5), None);
     }
-    let pos = doc.try_byte_to_char_idx(node.start_byte() as usize).ok()?;
-    Some((pos, doc.char_at(pos)))
 }

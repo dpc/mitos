@@ -101,11 +101,11 @@ fn document_highlight_ranges(
     offset_encoding: OffsetEncoding,
     highlights: Vec<lsp::DocumentHighlight>,
 ) -> Vec<std::ops::Range<usize>> {
-    let slice = text.slice(..);
+    // An empty protocol range highlights no text. Keep the rendered union
+    // sorted and disjoint for the overlay iterator.
     let mut ranges: Vec<_> = highlights
         .into_iter()
         .filter_map(|highlight| lsp_range_to_range(text, highlight.range, offset_encoding))
-        .map(|range| range.min_width_1(slice))
         .filter_map(|range| {
             let start = range.from();
             let end = range.to();
@@ -265,3 +265,6 @@ pub(crate) fn register_hooks(events: &event::EventHub, hooks: crate::handlers::D
         Ok(())
     });
 }
+
+#[cfg(test)]
+mod edge_tests;

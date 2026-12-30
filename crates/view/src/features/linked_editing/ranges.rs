@@ -277,7 +277,12 @@ impl Session {
         let selection = transaction
             .selection()
             .cloned()
-            .unwrap_or_else(|| selection.clone().map(transaction.changes()));
+            .map(|selection| selection.ensure_invariants(changed.slice(..)))
+            .unwrap_or_else(|| {
+                selection
+                    .clone()
+                    .map(transaction.changes(), changed.slice(..))
+            });
         let cursor = selection.primary().cursor(changed.slice(..));
         if selection.len() != 1 || cursor < start || cursor > end {
             return None;
@@ -294,9 +299,6 @@ impl Session {
                 leader_start + source_range.anchor - start,
                 leader_start + source_range.head - start,
             )
-        } else if source_range.is_single_grapheme(changed.slice(..)) {
-            // A block cursor at a name's end selects the following delimiter.
-            Selection::point(leader_start + cursor - start)
         } else {
             return None;
         };

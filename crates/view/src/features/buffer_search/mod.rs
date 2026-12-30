@@ -9,6 +9,15 @@ pub use query::Query;
 pub(crate) use state::State;
 pub use worker::Handler;
 
+/// How a directional match affects the current selection.
+#[derive(Clone, Copy)]
+pub enum SearchAction {
+    /// Replace or extend the primary range.
+    Motion(editor_core::movement::Movement),
+    /// Add the match as another selection.
+    Add,
+}
+
 #[derive(Clone, Debug)]
 pub enum Highlight {
     Preview(Query),

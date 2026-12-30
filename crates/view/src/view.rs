@@ -205,7 +205,7 @@ impl JumpList {
         let text = doc.text().slice(..);
         for (doc_id, selection) in &mut self.jumps {
             if doc.id() == *doc_id {
-                *selection = selection.clone().map(changes).ensure_invariants(text);
+                *selection = selection.clone().map(changes, text);
             }
         }
         self.revisions.insert(doc.id(), doc.get_current_revision());

@@ -304,7 +304,8 @@ async fn test_write_concurrent() -> anyhow::Result<()> {
         .build()?;
 
     for i in RANGE {
-        let cmd = format!("%c{}<esc>:w!<ret>", i);
+        // Change at an empty EOF point is a no-op. Enter Insert explicitly.
+        let cmd = format!("%di{}<esc>:w!<ret>", i);
         command.push_str(&cmd);
     }
 

@@ -73,7 +73,7 @@ fn cursor_app(
 #[tokio::test]
 async fn cursor_modes_preserve_the_theme_and_input_method_position() {
     for cursorline in [false, true] {
-        let mut app = cursor_app(cursorline, "block", Software, "#[a|]#界b\n");
+        let mut app = cursor_app(cursorline, "block", Software, "#[|]#a界b\n");
         keys(&mut app, "<esc>").await;
         assert_editor_cursor(&app, false);
         keys(&mut app, "l").await;
@@ -96,7 +96,7 @@ async fn cursor_modes_preserve_the_theme_and_input_method_position() {
 #[tokio::test]
 async fn native_blocks_follow_mode_changes_and_live_configuration() {
     for cursorline in [false, true] {
-        let mut app = cursor_app(cursorline, "block", Native, "#[a|]#界b\n");
+        let mut app = cursor_app(cursorline, "block", Native, "#[|]#a界b\n");
         keys(&mut app, "<esc>").await;
         assert_editor_cursor(&app, true);
         keys(&mut app, "l").await;
@@ -143,17 +143,19 @@ async fn native_blocks_preserve_forward_and_reverse_selection_boundaries() {
         let (view, doc) = current_ref!(app.editor);
         let inner = view.inner_area(doc);
         let cells = app.terminal_backend().buffer();
-        let forward =
-            doc.selection(view.id).primary().head > doc.selection(view.id).primary().anchor;
-        assert_eq!(
-            cells[(inner.x, inner.y)].bg,
-            if forward { Color::Green } else { Color::Blue }
-        );
-        assert_eq!(
-            cells[(inner.x + 1, inner.y)].bg,
-            if forward { Color::Blue } else { Color::Green }
-        );
+        assert_eq!(cells[(inner.x, inner.y)].bg, Color::Green);
+        assert_eq!(cells[(inner.x + 1, inner.y)].bg, Color::Green);
         assert_eq!(cells[(inner.x + 2, inner.y)].bg, Color::Blue);
+        let cursor = app.editor.cursor().0.unwrap();
+        let x = if text.starts_with("#[ab") {
+            inner.x + 2
+        } else {
+            inner.x
+        };
+        assert_eq!(
+            (cursor.col, cursor.row),
+            (usize::from(x), usize::from(inner.y))
+        );
         assert!(app.close().await.is_empty());
     }
 }
@@ -191,8 +193,14 @@ async fn prompts_and_pickers_own_the_cursor_without_erasing_the_editor_marker() 
 
 #[tokio::test]
 async fn terminal_focus_transfers_the_primary_cursor_but_keeps_secondary_markers() {
-    for block_rendering in [Software, Native] {
-        let mut app = cursor_app(true, "block", block_rendering, "#[a|]#界b\n");
+    for (shape, block_rendering) in [
+        ("block", Software),
+        ("block", Native),
+        ("bar", Software),
+        ("underline", Software),
+    ] {
+        let native_when_focused = shape != "block" || block_rendering == Native;
+        let mut app = cursor_app(true, shape, block_rendering, "#[a|]#界b\n");
         {
             let (view, doc) = view::current!(app.editor);
             doc.set_selection(
@@ -204,14 +212,14 @@ async fn terminal_focus_transfers_the_primary_cursor_but_keeps_secondary_markers
             );
         }
         keys(&mut app, "<esc>").await;
-        assert_editor_cursor(&app, block_rendering == Native);
+        assert_editor_cursor(&app, native_when_focused);
         #[cfg(not(windows))]
         let (lost, gained) = (Event::FocusOut, Event::FocusIn);
         #[cfg(windows)]
         let (lost, gained) = (Event::FocusLost, Event::FocusGained);
         app.handle_terminal_events(Ok(lost)).await;
         super::helpers::run_event_loop_until_idle(&mut app).await;
-        assert_editor_cursor(&app, true);
+        assert_editor_cursor(&app, false);
         let (view, doc) = current_ref!(app.editor);
         let inner = view.inner_area(doc);
         assert_eq!(
@@ -220,7 +228,7 @@ async fn terminal_focus_transfers_the_primary_cursor_but_keeps_secondary_markers
         );
         app.handle_terminal_events(Ok(gained)).await;
         super::helpers::run_event_loop_until_idle(&mut app).await;
-        assert_editor_cursor(&app, block_rendering == Native);
+        assert_editor_cursor(&app, native_when_focused);
         assert!(app.close().await.is_empty());
     }
 }
@@ -254,7 +262,7 @@ async fn inlay_hints_do_not_capture_the_document_cursor() {
     use view::document::{DocumentInlayHints, DocumentInlayHintsId};
 
     for (shape, block_rendering) in [("block", Software), ("block", Native), ("bar", Software)] {
-        let mut app = cursor_app(true, shape, block_rendering, "#[a|]#b\n");
+        let mut app = cursor_app(true, shape, block_rendering, "#[|]#ab\n");
         keys(&mut app, "<esc>").await;
         let (view, doc) = view::current!(app.editor);
         let mut hints = DocumentInlayHints::empty_with_id(DocumentInlayHintsId {
@@ -284,7 +292,7 @@ async fn inlay_hints_do_not_capture_the_document_cursor() {
 
 #[tokio::test]
 async fn keymap_help_hides_only_the_native_cursor_it_covers() {
-    let text = format!("{}{}#[x|]#\n", "line\n".repeat(140), "a".repeat(110));
+    let text = format!("{}{}#[|]#x\n", "line\n".repeat(140), "a".repeat(110));
     for shape in ["block", "bar", "underline"] {
         let mut app = cursor_app(true, shape, Native, &text);
         keys(&mut app, "<esc>").await;

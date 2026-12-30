@@ -3,7 +3,7 @@ mod test {
     mod helpers;
     mod sidebar;
 
-    use editor_core::Selection;
+    use editor_core::{Range, Selection};
     use language_config::AutoPairConfig;
     use term::config::Config;
 
@@ -13,7 +13,7 @@ mod test {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn hello_world() -> anyhow::Result<()> {
-        test(("#[\n|]#", "ihello world<esc>", "hello world#[|\n]#")).await?;
+        test(("#[|]#", "ihello world<esc>", "hello world#[|]#")).await?;
         Ok(())
     }
 

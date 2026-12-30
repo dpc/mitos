@@ -127,9 +127,10 @@ async fn glyph_rulers_preserve_whitespace_highlights() -> anyhow::Result<()> {
     let mut config = test_config();
     config.editor.rulers.columns = vec![3, 4];
     config.editor.rulers.style = RulerStyle::Glyph;
+    config.editor.cursor.shape = toml::from_str("normal = 'block'")?;
     let mut app = AppBuilder::new()
         .with_config(config)
-        .with_input_text("#[x   |]#x")
+        .with_input_text("#[x  |]# x")
         .with_lang_loader(language::syntax::Loader::default())
         .build()?;
     app.editor.theme = ruler_theme();

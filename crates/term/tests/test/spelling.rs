@@ -173,9 +173,9 @@ async fn spelling_navigation_moves_each_cursor_and_extends_selections() -> anyho
     );
     select(&mut app, Selection::single(0, 1));
     keys(&mut app, "v2]s").await?;
-    assert_eq!(selection(&app), &Selection::single(0, 16));
+    assert_eq!(selection(&app), &Selection::single(1, 16));
     keys(&mut app, "[s").await?;
-    assert_eq!(selection(&app), &Selection::single(0, 5));
+    assert_eq!(selection(&app), &Selection::single(1, 2));
     select(&mut app, Selection::single(28, 27));
     keys(&mut app, "2[s").await?;
     assert_eq!(selection(&app), &Selection::single(28, 12));

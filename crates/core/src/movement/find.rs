@@ -1,6 +1,6 @@
 //! Character and logical line-ending searches in document coordinates.
 
-use super::{Direction, Movement};
+use super::{DestinationMotion, Direction, Movement};
 use crate::{
     graphemes::{ensure_grapheme_boundary_prev, next_grapheme_boundary, prev_grapheme_boundary},
     Range, RopeSlice,
@@ -20,11 +20,9 @@ pub fn find_char(
     behaviour: Movement,
 ) -> Range {
     let cursor = range.cursor(text);
-    let next = next_grapheme_boundary(text, cursor);
     let start = match (inclusive, direction) {
-        (true, Direction::Forward) => next,
-        (true, Direction::Backward) => cursor,
-        (false, Direction::Forward) => next_grapheme_boundary(text, next),
+        (true, _) => cursor,
+        (false, Direction::Forward) => next_grapheme_boundary(text, cursor),
         (false, Direction::Backward) => prev_grapheme_boundary(text, cursor),
     };
     let Some(pos) = crate::search::find_nth_char(count, text, ch, start, direction) else {
@@ -32,15 +30,16 @@ pub fn find_char(
     };
     let pos = ensure_grapheme_boundary_prev(text, pos);
     let pos = match (inclusive, direction) {
-        (true, _) => pos,
-        (false, Direction::Forward) => prev_grapheme_boundary(text, pos),
-        (false, Direction::Backward) => next_grapheme_boundary(text, pos),
+        (true, Direction::Forward) | (false, Direction::Backward) => {
+            next_grapheme_boundary(text, pos)
+        }
+        _ => pos,
     };
-    found_position(text, range, pos, behaviour)
+    DestinationMotion::LinearSelecting.apply(range, pos, behaviour)
 }
 
 /// Find logical line endings, including documents that mix LF and CRLF.
-/// Till motions stop at the neighboring grapheme; a missing ending leaves the range unchanged.
+/// Till motions stop before crossing the line ending; a missing ending leaves the range unchanged.
 pub fn find_line_ending(
     text: RopeSlice,
     range: Range,
@@ -58,19 +57,17 @@ pub fn find_line_ending(
     let pos = match direction {
         Direction::Forward => {
             let end = line_end_char_index(&text, cursor_line);
-            let on_edge =
-                end == cursor || (!inclusive && end == next_grapheme_boundary(text, cursor));
+            let on_edge = !inclusive && end == cursor;
             let line = cursor_line
                 .saturating_add(count - 1)
                 .saturating_add(usize::from(on_edge));
             if line >= text.len_lines(stdx::rope::LINE_TYPE) - 1 {
                 return range;
             }
-            let end = line_end_char_index(&text, line);
             if inclusive {
-                end
+                text.line_to_char_idx(line + 1)
             } else {
-                prev_grapheme_boundary(text, end)
+                line_end_char_index(&text, line)
             }
         }
         Direction::Backward => {
@@ -87,16 +84,7 @@ pub fn find_line_ending(
             }
         }
     };
-    found_position(text, range, pos, behaviour)
-}
-
-fn found_position(text: RopeSlice, range: Range, pos: usize, behaviour: Movement) -> Range {
-    let origin = if behaviour == Movement::Extend {
-        range
-    } else {
-        Range::point(range.cursor(text))
-    };
-    origin.put_cursor(text, pos, true)
+    DestinationMotion::LinearSelecting.apply(range, pos, behaviour)
 }
 
 #[cfg(test)]
@@ -118,7 +106,7 @@ mod tests {
             true,
             Movement::Move,
         );
-        assert_eq!(found.cursor(text), 2);
+        assert_eq!(found, Range::new(1, 4));
         assert_eq!(found, found.grapheme_aligned(text));
         let till = find_char(
             text,
@@ -129,7 +117,7 @@ mod tests {
             false,
             Movement::Move,
         );
-        assert_eq!(till.cursor(text), 1);
+        assert_eq!(till.cursor(text), 2);
         let backward = find_char(
             text,
             Range::new(5, 6),
@@ -156,7 +144,7 @@ mod tests {
             false,
             Movement::Move,
         );
-        assert_eq!(till.cursor(text), 1);
+        assert_eq!(till.cursor(text), 4);
         let repeated = find_char(
             text,
             till,
@@ -166,10 +154,10 @@ mod tests {
             false,
             Movement::Move,
         );
-        assert_eq!(repeated.cursor(text), 6);
+        assert_eq!(repeated.cursor(text), 8);
         let backward = find_char(
             text,
-            Range::new(11, 12),
+            Range::new(10, 11),
             'x',
             1,
             Direction::Backward,
@@ -186,8 +174,8 @@ mod tests {
             true,
             Movement::Extend,
         );
-        assert_eq!(extended.from(), 0);
-        assert_eq!(extended.cursor(text), 10);
+        assert_eq!(extended.from(), 1);
+        assert_eq!(extended.cursor(text), 11);
         assert_eq!(
             find_char(
                 text,
@@ -233,16 +221,16 @@ mod tests {
         let range = Range::new(0, 1);
         assert_eq!(
             find_line_ending(text, range, 1, Direction::Forward, true, Movement::Move).cursor(text),
-            4
+            6
         );
         assert_eq!(
             find_line_ending(text, range, 1, Direction::Forward, false, Movement::Move)
                 .cursor(text),
-            1
+            4
         );
         assert_eq!(
             find_line_ending(text, range, 2, Direction::Forward, true, Movement::Move).cursor(text),
-            6
+            7
         );
         let last = Range::new(11, 12);
         assert_eq!(
@@ -252,7 +240,7 @@ mod tests {
         assert_eq!(
             find_line_ending(text, last, 1, Direction::Backward, false, Movement::Move)
                 .cursor(text),
-            7
+            11
         );
         for direction in [Direction::Forward, Direction::Backward] {
             for inclusive in [true, false] {
@@ -284,7 +272,7 @@ mod tests {
         assert_eq!(found.primary_index(), selection.primary_index());
         for (before, after) in selection.iter().zip(found.iter()) {
             assert_eq!(after.anchor, before.anchor);
-            assert_eq!(text.char_at(after.cursor(text.slice(..))), 'x');
+            assert_eq!(text.char_at(after.head - 1), 'x');
         }
     }
 }

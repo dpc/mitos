@@ -760,7 +760,7 @@ async fn terminal_insert_repeat_uses_the_original_request_savepoint() -> anyhow:
     let mut f = Fixture::new(dir.path(), "ap\nap\n", &["alpha"]).await?;
     f.app.editor.set_mode(Mode::Normal);
     let (view, doc) = current!(f.app.editor);
-    doc.set_selection(view.id, Selection::point(1));
+    doc.set_selection(view.id, Selection::point(2));
     f.key("a").await?;
     f.show().await?;
     f.key("<C-n>").await?;
@@ -768,7 +768,7 @@ async fn terminal_insert_repeat_uses_the_original_request_savepoint() -> anyhow:
     f.key("<esc>").await?;
     assert_eq!(f.text(), "apricot\nap\n");
     let (view, doc) = current!(f.app.editor);
-    doc.set_selection(view.id, Selection::point(9));
+    doc.set_selection(view.id, Selection::point(10));
     f.key(".").await?;
     assert_eq!(f.text(), "apricot\napricot\n");
     assert!(f.app.close().await.is_empty());
@@ -984,7 +984,7 @@ async fn repeating_postfix_snippets_preserves_receiver_edits_tabstops_and_undo(
         let (view, doc) = current!(f.app.editor);
         doc.set_selection(
             view.id,
-            Selection::point(original.chars().count() - ending.chars().count() - 1),
+            Selection::point(original.chars().count() - ending.chars().count()),
         );
         f.key("a").await?;
         f.show().await?;
@@ -997,7 +997,7 @@ async fn repeating_postfix_snippets_preserves_receiver_edits_tabstops_and_undo(
         f.key("<esc>").await?;
         assert_eq!(f.text(), format!("{prefix}{line}{expanded}"));
         let (view, doc) = current!(f.app.editor);
-        let cursor = original[..original.find("x.f").unwrap() + 2]
+        let cursor = original[..original.find("x.f").unwrap() + "x.f".len()]
             .chars()
             .count();
         doc.set_selection(view.id, Selection::point(cursor));

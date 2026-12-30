@@ -4,7 +4,7 @@ use view::{current_ref, editor::Action};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn folding_shortcuts_work_in_normal_select_and_sticky_view_modes() -> anyhow::Result<()> {
-    for mode in ["", "v"] {
+    for mode in ["", "v2k"] {
         for (prefix, open_all) in [("z", "zO"), ("Z", "O")] {
             let mut app = AppBuilder::new()
                 .with_input_text("#[header\nhidden\nend|]#\nnext\n")
@@ -40,7 +40,7 @@ async fn manual_folds_render_navigate_hit_test_and_reveal_search_results() -> an
         let mut app = AppBuilder::new()
             .with_config(config)
             .with_input_text(format!(
-                "#[header{newline}hidden{newline}end|]#{newline}next{newline}"
+                "#[|header{newline}hidden{newline}end]#{newline}next{newline}"
             ))
             .with_lang_loader(language::syntax::Loader::default())
             .build()?;

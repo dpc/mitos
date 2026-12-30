@@ -21,13 +21,21 @@ mod write;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn case_menu_converts_selections_in_normal_and_select_modes() -> anyhow::Result<()> {
-    for (prefix, shortcut, expected) in [
-        ("`", "s", "xml_http_request / café_au_lait\n"),
-        ("v`", "K", "XML-HTTP-REQUEST / CAFÉ-AU-LAIT\n"),
+    for (input, prefix, shortcut, expected) in [
+        (
+            "#[XMLHttpRequest|]# / #(CaféAuLait|)#\n",
+            "`",
+            "s",
+            "xml_http_request / café_au_lait\n",
+        ),
+        (
+            "#[|]#XMLHttpRequest / #(|)#CaféAuLait\n",
+            "vmiw`",
+            "K",
+            "XML-HTTP-REQUEST / CAFÉ-AU-LAIT\n",
+        ),
     ] {
-        let mut app = AppBuilder::new()
-            .with_input_text("#[XMLHttpRequest|]# / #(CaféAuLait|)#\n")
-            .build()?;
+        let mut app = AppBuilder::new().with_input_text(input).build()?;
 
         helpers::keys(&mut app, prefix).await?;
         let info = app.editor.autoinfo.as_ref().expect("case menu");
@@ -199,8 +207,8 @@ async fn search_selection_detect_word_boundaries_at_eof() -> anyhow::Result<()> 
         indoc! {"\
             one
             two
-            three#[
-            |]#"},
+            three#[|
+            ]#"},
     ))
     .await?;
 
@@ -246,7 +254,7 @@ async fn search_prev_from_past_last_match_without_wrap_around() -> anyhow::Resul
             "*lllllN",
             indoc! {"\
                 pub one
-                #[pub|]# two
+                #[|pub]# two
                 three"},
         ),
     )
@@ -349,7 +357,11 @@ async fn test_selection_duplication() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_goto_file_impl() -> anyhow::Result<()> {
-    let file = tempfile::NamedTempFile::new()?;
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().join("base");
+    for path in ["base", "o", "one.js", "two.js", "one123.js"] {
+        std::fs::write(dir.path().join(path), "")?;
+    }
 
     fn match_paths(app: &TestApplication, matches: Vec<&str>) -> usize {
         app.editor
@@ -361,7 +373,7 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
 
     // Single selection
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
+        &mut AppBuilder::new().with_file(&base, None).build()?,
         Some("ione.js<esc>%gf"),
         Some(&|app| {
             assert_eq!(1, match_paths(app, vec!["one.js"]));
@@ -372,7 +384,7 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
 
     // Multiple selection
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
+        &mut AppBuilder::new().with_file(&base, None).build()?,
         Some("ione.js<ret>two.js<esc>%<A-s>gf"),
         Some(&|app| {
             assert_eq!(2, match_paths(app, vec!["one.js", "two.js"]));
@@ -381,10 +393,84 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
     )
     .await?;
 
+    // A one-grapheme nonempty selection is an exact path, not an implicit lookup point.
+    test_key_sequence(
+        &mut AppBuilder::new().with_file(&base, None).build()?,
+        Some("ione.js<esc>ghlgf"),
+        Some(&|app| {
+            assert_eq!(1, match_paths(app, vec!["o"]));
+            assert_eq!(0, match_paths(app, vec!["one.js"]));
+        }),
+        false,
+    )
+    .await?;
+
+    for input in [
+        "#[|]#one.js",
+        "one.js#[|]#",
+        "é #[|]#one.js",
+        "one.js#[|]#;",
+    ] {
+        test_key_sequence(
+            &mut AppBuilder::new()
+                .with_file(&base, None)
+                .with_input_text(input)
+                .build()?,
+            Some("gf"),
+            Some(&|app| {
+                assert_eq!(1, match_paths(app, vec!["one.js"]));
+            }),
+            false,
+        )
+        .await?;
+    }
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("one.js;#[|]#two.js")
+            .build()?,
+        Some("gf"),
+        Some(&|app| {
+            assert_eq!(1, match_paths(app, vec!["two.js"]));
+            assert_eq!(0, match_paths(app, vec!["one.js"]));
+        }),
+        false,
+    )
+    .await?;
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("one.js'#[|]#two.js")
+            .build()?,
+        Some("gf"),
+        Some(&|app| {
+            assert_eq!(1, match_paths(app, vec!["two.js"]));
+            assert_eq!(0, match_paths(app, vec!["one.js"]));
+        }),
+        false,
+    )
+    .await?;
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("one.js#[|]#;two.js")
+            .build()?,
+        Some("gf"),
+        Some(&|app| {
+            assert_eq!(1, match_paths(app, vec!["one.js"]));
+            assert_eq!(0, match_paths(app, vec!["two.js"]));
+        }),
+        false,
+    )
+    .await?;
+
     // Cursor on first quote
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
-        Some("iimport 'one.js'<esc>B;gf"),
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("import #[|]#'one.js'")
+            .build()?,
+        Some("gf"),
         Some(&|app| {
             assert_eq!(1, match_paths(app, vec!["one.js"]));
         }),
@@ -394,8 +480,11 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
 
     // Cursor on last quote
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
-        Some("iimport 'one.js'<esc>bgf"),
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("import 'one.js#[|]#'")
+            .build()?,
+        Some("gf"),
         Some(&|app| {
             assert_eq!(1, match_paths(app, vec!["one.js"]));
         }),
@@ -405,8 +494,11 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
 
     // ';' is behind the path
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
-        Some("iimport 'one.js';<esc>B;gf"),
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("import 'one.js'#[|]#;")
+            .build()?,
+        Some("gf"),
         Some(&|app| {
             assert_eq!(1, match_paths(app, vec!["one.js"]));
         }),
@@ -416,8 +508,11 @@ async fn test_goto_file_impl() -> anyhow::Result<()> {
 
     // allow numeric values in path
     test_key_sequence(
-        &mut AppBuilder::new().with_file(file.path(), None).build()?,
-        Some("iimport 'one123.js'<esc>B;gf"),
+        &mut AppBuilder::new()
+            .with_file(&base, None)
+            .with_input_text("import '#[|]#one123.js'")
+            .build()?,
+        Some("gf"),
         Some(&|app| {
             assert_eq!(1, match_paths(app, vec!["one123.js"]));
         }),
@@ -640,14 +735,251 @@ async fn test_multi_selection_paste() -> anyhow::Result<()> {
             "},
         "yp",
         indoc! {"\
-            lorem#[|lorem]#
-            ipsum#(|ipsum)#
-            dolor#(|dolor)#
+            #[|lorem]#lorem
+            #(|ipsum)#ipsum
+            #(|dolor)#dolor
             "},
     ))
     .await?;
 
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn point_character_operators_use_the_right_grapheme() -> anyhow::Result<()> {
+    test(("#[|]#a\u{301}b\n", "d", "#[|]#b\n")).await?;
+    test(("#[|]#ab\n", "rX", "#[|]#Xb\n")).await?;
+    test(("#[|]#ab\n", "~", "#[|]#Ab\n")).await?;
+    test(("#[|]#🦀b\n", "yp", "#[🦀|]#🦀b\n")).await?;
+    test(("ab#[|]#", "d", "ab#[|]#", LineFeedHandling::AsIs)).await?;
+    test(("#[|]#ab#(|)#", "d", "#[|]#b#(|)#", LineFeedHandling::AsIs)).await?;
+    test(("#[|]#ab#(|)#", "cX<esc>", "X#[|]#b", LineFeedHandling::AsIs)).await?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sort_at_eof_is_a_noop() -> anyhow::Result<()> {
+    let case = TestCase::from(("abc#[|]#", ":sort<ret>", "abc#[|]#", LineFeedHandling::AsIs));
+    test_key_sequence_with_input_text(
+        None,
+        case.clone(),
+        &|app| {
+            let (view, doc) = view::current_ref!(app.editor);
+            assert_eq!(case.out_text, doc.text().to_string());
+            assert_eq!(case.out_selection, *doc.selection(view.id));
+            assert_status_not_error(&app.editor);
+        },
+        false,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn point_character_operator_matrix() -> anyhow::Result<()> {
+    let cases = [
+        ("#[|]#ab", "yp", "#[a|]#ab"),
+        ("#[|]#ab", "yP", "#[a|]#ab"),
+        ("#[|]#ab", "y<space>?paste_before<ret>", "#[a|]#ab"),
+        ("#[|]#1x", "<C-a>", "#[2|]#x"),
+        ("#[|]#1x", "<C-x>", "#[0|]#x"),
+        ("#[|]#ab", "<space>?switch_to_uppercase<ret>", "#[|]#Ab"),
+        ("#[|]#Ab", "<space>?switch_to_lowercase<ret>", "#[|]#ab"),
+        #[cfg(unix)]
+        ("#[|]#ab", "|tr a-z A-Z<ret>", "#[A|]#b"),
+        #[cfg(unix)]
+        ("#[|]#ab", "!printf X<ret>", "#[X|]#ab"),
+        #[cfg(unix)]
+        ("#[|]#ab", "<A-!>printf X<ret>", "#[X|]#ab"),
+        ("#[|]#ab", "yR", "#[|]#ab"),
+        ("#[|]# ab", "_", "#[|]# ab"),
+        ("#[|]#ab", "_", "#[a|]#b"),
+        ("#[|]#ab", "s.<ret>", "#[a|]#b"),
+        ("#[|]#ab", "Sx<ret>", "#[a|]#b"),
+        ("#[|]#ab", ":reflow<ret>", "#[|]#ab"),
+    ];
+
+    for (input, keys, expected) in cases {
+        test((input, keys, expected, LineFeedHandling::AsIs)).await?;
+    }
+
+    test(("#[|]#a", "y", "#[|]#a", LineFeedHandling::AsIs)).await?;
+    test(("a#[|]#", "y", "a#[|]#", LineFeedHandling::AsIs)).await?;
+    test((
+        "#[|]#a",
+        "<space>?yank_joined<ret>p",
+        "#[a|]#a",
+        LineFeedHandling::AsIs,
+    ))
+    .await?;
+    test((
+        "#[|]#xa",
+        "yA<esc><space>?yank_joined<ret>p",
+        "xa#[x|]#",
+        LineFeedHandling::AsIs,
+    ))
+    .await?;
+
+    for keys in ["yp", "yP"] {
+        test(("#[ab|]#", keys, "ab#[ab|]#", LineFeedHandling::AsIs)).await?;
+        test(("#[|ab]#", keys, "#[|ab]#ab", LineFeedHandling::AsIs)).await?;
+    }
+    for keys in ["xyp", "xyP"] {
+        test((
+            "#[|]#one\ntwo",
+            keys,
+            "one\n#[one\n|]#two",
+            LineFeedHandling::AsIs,
+        ))
+        .await?;
+    }
+    test(("#[|]#ab", "y2p", "#[aa|]#ab", LineFeedHandling::AsIs)).await?;
+    test(("#[|]#ab", "\"ay\"ap", "#[a|]#ab", LineFeedHandling::AsIs)).await?;
+    test((
+        "#[|]#a\n#(|)#b\n#(|)#",
+        "Ka<ret>",
+        "#[a|]#\nb\n#(|)#",
+        LineFeedHandling::AsIs,
+    ))
+    .await?;
+    test((
+        "#[|]#a\n#(|)#b\n#(|)#",
+        "<A-K>a<ret>",
+        "a\n#[b|]#\n#(|)#",
+        LineFeedHandling::AsIs,
+    ))
+    .await?;
+
+    Ok(())
+}
+
+struct FixtureClipboard;
+
+impl clipboard::ClipboardBackend for FixtureClipboard {
+    fn name(&self, _: &clipboard::ClipboardProvider) -> String {
+        "fixture".into()
+    }
+
+    fn get_contents(
+        &self,
+        _: &clipboard::ClipboardProvider,
+        kind: clipboard::ClipboardType,
+    ) -> clipboard::Result<String> {
+        Ok(match kind {
+            clipboard::ClipboardType::Clipboard => "z",
+            clipboard::ClipboardType::Selection => "p",
+        }
+        .into())
+    }
+
+    fn set_contents(
+        &self,
+        _: &clipboard::ClipboardProvider,
+        _: &str,
+        _: clipboard::ClipboardType,
+    ) -> clipboard::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clipboard_paste_variants_share_the_head_boundary() -> anyhow::Result<()> {
+    let mut config = test_config();
+    let static_primary_keys = r#"
+        [keys.normal]
+        "C-p" = "paste_primary_clipboard_after"
+        "C-o" = "paste_primary_clipboard_before"
+        "C-r" = "replace_selections_with_primary_clipboard"
+        "#;
+    config.keys = term::config::Config::load(
+        Ok(&static_primary_keys.to_owned()),
+        Err(term::config::ConfigLoadError::default()),
+    )
+    .unwrap()
+    .keys;
+    for (keys, expected) in [
+        ("<space>p", "#[z|]#ab"),
+        ("<space>P", "#[z|]#ab"),
+        (":clipboard-paste-after<ret>", "#[z|]#ab"),
+        (":clipboard-paste-before<ret>", "#[z|]#ab"),
+        (":primary-clipboard-paste-after<ret>", "#[p|]#ab"),
+        (":primary-clipboard-paste-before<ret>", "#[p|]#ab"),
+        ("<C-p>", "#[p|]#ab"),
+        ("<C-o>", "#[p|]#ab"),
+        ("<space>R", "#[|]#zb"),
+        (":clipboard-paste-replace<ret>", "#[|]#zb"),
+        (":primary-clipboard-paste-replace<ret>", "#[|]#pb"),
+        ("<C-r>", "#[|]#pb"),
+    ] {
+        let mut app = AppBuilder::new().with_config(config.clone()).build()?;
+        app.editor
+            .registers
+            .set_clipboard_backend(Box::new(FixtureClipboard));
+        let case = TestCase::from(("#[|]#ab", keys, expected, LineFeedHandling::AsIs));
+        test_key_sequence_with_input_text(
+            Some(app),
+            case.clone(),
+            &|app| {
+                let (view, doc) = view::current_ref!(app.editor);
+                assert_eq!(case.out_text, doc.text().to_string(), "{keys}");
+                assert_eq!(case.out_selection, *doc.selection(view.id), "{keys}");
+            },
+            false,
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bracketed_and_middle_click_paste_use_exact_event_boundaries() -> anyhow::Result<()> {
+    use view::document::Mode;
+
+    for (keys, input, expected, expected_mode) in [
+        ("", "#[|]#ab", "#[z|]#ab", Mode::Normal),
+        ("v2h", "ab#[|]#", "#[|z]#ab", Mode::Normal),
+        ("i", "#[|]#ab", "z#[|]#ab", Mode::Insert),
+    ] {
+        let mut app = AppBuilder::new().with_input_text(input).build()?;
+        helpers::keys(&mut app, keys).await?;
+        let (expected_text, expected_selection) = editor_core::test::print(expected);
+        let check = |app: &TestApplication| {
+            let (view, doc) = view::current_ref!(app.editor);
+            assert_eq!(expected_text, doc.text().to_string());
+            assert_eq!(expected_selection, *doc.selection(view.id));
+            assert_eq!(expected_mode, app.editor.mode());
+        };
+        test_event_sequences(
+            &mut app,
+            vec![(vec![paste_event("z")], Some(&check))],
+            false,
+        )
+        .await?;
+    }
+
+    let mut app = AppBuilder::new().with_input_text("#[|]#ab").build()?;
+    app.editor
+        .registers
+        .set_clipboard_backend(Box::new(FixtureClipboard));
+    let (row, column) = {
+        let (view, doc) = view::current_ref!(app.editor);
+        let area = view.inner_area(doc);
+        (area.y, area.x)
+    };
+    test_event_sequences(
+        &mut app,
+        vec![(
+            vec![middle_click_event(row, column)],
+            Some(&|app| {
+                let (view, doc) = view::current_ref!(app.editor);
+                assert_eq!("pab", doc.text());
+                assert_eq!(Selection::single(0, 1), *doc.selection(view.id));
+            }),
+        )],
+        false,
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -865,11 +1197,11 @@ async fn test_character_info() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_delete_char_backward() -> anyhow::Result<()> {
     // don't panic when deleting overlapping ranges
-    test(("#(x|)# #[x|]#", "c<space><backspace><esc>", "#[\n|]#")).await?;
+    test(("#(x|)# #[x|]#", "c<space><backspace><esc>", "#[|]#")).await?;
     test((
         "#( |)##( |)#a#( |)#axx#[x|]#a",
         "li<backspace><esc>",
-        "#(a|)##(|a)#xx#[|a]#",
+        "#(|)# #(|)#xxx#[|]#",
     ))
     .await?;
 
@@ -903,14 +1235,14 @@ async fn test_try_restore_indent() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_delete_word_backward() -> anyhow::Result<()> {
     // don't panic when deleting overlapping ranges
-    test(("fo#[o|]#ba#(r|)#", "a<C-w><esc>", "#[\n|]#")).await?;
+    test(("fo#[|]#oba#(|)#r", "a<C-w><esc>", "#[|]#r")).await?;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_delete_word_forward() -> anyhow::Result<()> {
     // don't panic when deleting overlapping ranges
-    test(("fo#[o|]#b#(|ar)#", "i<A-d><esc>", "fo#[\n|]#")).await?;
+    test(("fo#[o|]#b#(|ar)#", "i<A-d><esc>", "foo#[|]#")).await?;
     Ok(())
 }
 
@@ -924,12 +1256,8 @@ async fn test_delete_char_forward() -> anyhow::Result<()> {
                 #(abc|)#
             "},
         "a<del><esc>",
-        indoc! {"\
-                #[abc|]#ef
-                #(abc|)#f
-                #(abc|)#
-                #(abc|)#
-            "},
+        "abc#[|]#ef\nabc#(|)#f\nabc#(|)#\nabc#(|)#",
+        LineFeedHandling::AsIs,
     ))
     .await?;
 
@@ -939,7 +1267,7 @@ async fn test_delete_char_forward() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_insert_with_indent() -> anyhow::Result<()> {
     const INPUT: &str = indoc! { "
-        #[f|]#n foo() {
+        #[|]#fn foo() {
             if let Some(_) = None {
 
             }
@@ -958,16 +1286,16 @@ async fn test_insert_with_indent() -> anyhow::Result<()> {
         INPUT,
         ":lang rust<ret>%<A-s>I",
         indoc! { "
-            #(f|)#n foo() {
-                #(i|)#f let Some(_) = None {
-                    #(\n|)#
-                #(}|)#
-            #( |)#
-            #(}|)#
-            #(\n|)#
-            #(f|)#n bar() {
-                #(\n|)#
-            #[}|]#
+            #(|)#fn foo() {
+                #(|)#if let Some(_) = None {
+                    #(|)#
+                #(|)#}
+            #(|)#\x20
+            #(|)#}
+            #(|)#
+            #(|)#fn bar() {
+                #(|)#
+            #[|]#}
             "
         },
     ))
@@ -978,16 +1306,16 @@ async fn test_insert_with_indent() -> anyhow::Result<()> {
         INPUT,
         ":lang rust<ret>%<A-s>A",
         indoc! { "
-            fn foo() {#(\n|)#
-                if let Some(_) = None {#(\n|)#
-                    #(\n|)#
-                }#(\n|)#
-             #(\n|)#
-            }#(\n|)#
-            #(\n|)#
-            fn bar() {#(\n|)#
-                #(\n|)#
-            }#[\n|]#
+            fn foo() {#(|)#
+                if let Some(_) = None {#(|)#
+                    #(|)#
+                }#(|)#
+             #(|)#
+            }#(|)#
+            #(|)#
+            fn bar() {#(|)#
+                #(|)#
+            }#[|]#
             "
         },
     ))
@@ -1010,7 +1338,7 @@ async fn test_open_below_last_line_of_extended_body() -> anyhow::Result<()> {
         indoc! { "
             def foo():
                 x = 1
-                #[\n|]#
+                #[|]#
             "
         },
     ))
@@ -1027,7 +1355,7 @@ async fn test_open_below_last_line_of_extended_body() -> anyhow::Result<()> {
         indoc! { "
             def foo():
                 pass
-            #[\n|]#
+            #[|]#
             "
         },
     ))
@@ -1038,7 +1366,7 @@ async fn test_open_below_last_line_of_extended_body() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_open_below_closed_yuck_list() -> anyhow::Result<()> {
-    test(("(#[b|]#ox)\n", ":lang yuck<ret>o", "(box)\n#[\n|]#")).await?;
+    test(("(#[b|]#ox)\n", ":lang yuck<ret>o", "(box)\n#[|]#\n")).await?;
 
     // Closing an inner list keeps the enclosing list's indentation.
     test((
@@ -1051,7 +1379,7 @@ async fn test_open_below_closed_yuck_list() -> anyhow::Result<()> {
         indoc! { "
             (box
               (label :text \"hi\")
-              #[\n|]#
+              #[|]#
             )
         " },
     ))
@@ -1073,7 +1401,7 @@ async fn test_open_below_closed_amber_function() -> anyhow::Result<()> {
             fun foo() {
                 echo \"hi\"
             }
-            #[\n|]#
+            #[|]#
         " },
     ))
     .await?;
@@ -1093,7 +1421,7 @@ async fn test_open_below_closed_amber_function() -> anyhow::Result<()> {
                 if true {
                     echo \"hi\"
                 }
-                #[\n|]#
+                #[|]#
             }
         " },
     ))
@@ -1107,7 +1435,7 @@ async fn test_insert_newline_after_last_gdscript_body_line() -> anyhow::Result<(
     test((
         "func foo():\n\tprint(#[1|]#)\n",
         ":lang gdscript<ret>A<ret>",
-        "func foo():\n\tprint(1)\n\t#[\n|]#",
+        "func foo():\n\tprint(1)\n\t#[|]#\n",
     ))
     .await
 }
@@ -1126,6 +1454,21 @@ async fn test_join_selections() -> anyhow::Result<()> {
     ))
     .await?;
 
+    // Both modes use the no-space join on + while retaining the existing
+    // spaced join and its special cursor placement on Alt-J.
+    for prefix in ["l", "vl"] {
+        for (key, expected) in [
+            ("+", "#[a|]#bcdef\n"),
+            ("J", "#[a|]#bc def\n"),
+            ("<A-J>", "abc#[|]# def\n"),
+        ] {
+            test(("#[|]#abc\n    def\n", format!("{prefix}{key}"), expected)).await?;
+        }
+    }
+
+    test(("#[ab\n    cd|]#\nef\n", "+", "#[abcd|]#\nef\n")).await?;
+
+    // join with empty line
     test((
         indoc! {"\
             #[a|]#bc
@@ -1158,7 +1501,7 @@ async fn test_join_selections_space() -> anyhow::Result<()> {
         "},
         "<A-J>",
         indoc! {"\
-            a#[ |]#b#( |)#c#( |)#d#( |)#e
+            a#[|]# b#(|)# c#(|)# d#(|)# e
         "},
     ))
     .await?;
@@ -1170,7 +1513,7 @@ async fn test_join_selections_space() -> anyhow::Result<()> {
         "},
         "<A-J>",
         indoc! {"\
-            abc#[ |]#def
+            abc#[|]# def
         "},
     ))
     .await?;
@@ -1241,13 +1584,34 @@ async fn test_toggle_comments_inside_comment_injection() -> anyhow::Result<()> {
     // not fall back to the hardcoded default `#`.
     test((
         indoc! {"\
-            // #[a|]#bc
+            // ab#[|]#c
         "},
         ":lang rust<ret><space>c",
         indoc! {"\
-            #[a|]#bc
+            ab#[|]#c
         "},
     ))
+    .await?;
+
+    test_key_sequence(
+        &mut AppBuilder::new()
+            .with_file("foo.html", None)
+            .with_input_text("<script>let x = #[|]#1</script>")
+            .build()?,
+        None,
+        Some(&|app| {
+            let (view, doc) = view::current_ref!(app.editor);
+            let text = doc.text().slice(..);
+            let edge = doc.selection(view.id).primary().head;
+            let byte = text.char_to_byte_idx(edge);
+            assert_eq!(
+                doc.language_config_at(byte)
+                    .map(|config| config.language_id.as_str()),
+                Some("javascript")
+            );
+        }),
+        false,
+    )
     .await?;
 
     // A `///` doc comment's text is injected as markdown (no line comment token of
@@ -1293,6 +1657,36 @@ async fn test_toggle_comments_inside_comment_injection() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tree_sitter_introspection_commands_accept_final_injected_scalars_and_eof(
+) -> anyhow::Result<()> {
+    for (command, expected) in [
+        (":highlight-inspect<ret>", "Capture:"),
+        (":tree-sitter-layers<ret>", "javascript"),
+        (":tree-sitter-subtree<ret>", "identifier"),
+    ] {
+        for (input, present) in [
+            ("<script>#[|]#x</script>", true),
+            ("<script>x</script>#[|]#", false),
+        ] {
+            test_key_sequence(
+                &mut AppBuilder::new()
+                    .with_file("foo.html", None)
+                    .with_input_text(input)
+                    .build()?,
+                Some(command),
+                Some(&|app| {
+                    let rendered = screen(app);
+                    assert_eq!(rendered.contains(expected), present, "{command} at {input}");
+                }),
+                false,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_read_file() -> anyhow::Result<()> {
     let mut file = tempfile::NamedTempFile::new()?;
     let contents_to_read = "some contents";
@@ -1330,7 +1724,7 @@ async fn surround_replace_ts() -> anyhow::Result<()> {
     const INPUT: &str = r#"\
 fn foo() {
     if let Some(_) = None {
-        testing!("f#[|o]#o)");
+        testing!("f#[|]#oo)");
     }
 }
 "#;
@@ -1340,7 +1734,7 @@ fn foo() {
         r#"\
 fn foo() {
     if let Some(_) = None {
-        testing!('f#[|o]#o)');
+        testing!('f#[|]#oo)');
     }
 }
 "#,
@@ -1353,7 +1747,7 @@ fn foo() {
         r#"\
 fn foo() {
     if let Some(_) = None [
-        testing!("f#[|o]#o)");
+        testing!("f#[|]#oo)");
     ]
 }
 "#,
@@ -1366,7 +1760,7 @@ fn foo() {
         r#"\
 fn foo() {
     if let Some(_) = None {
-        testing!{"f#[|o]#o)"};
+        testing!{"f#[|]#oo)"};
     }
 }
 "#,
@@ -1404,13 +1798,10 @@ async fn macro_play_within_macro_record() -> anyhow::Result<()> {
     // The inner macro in register 'a' should replay within the outer macro exactly once to insert
     // "hello world".
     test((
-        indoc! {"\
-            #[|]#
-        "},
+        "#[|]#\n",
         r#""aQihello<esc>QQ"aqi<space>world<esc>Q%dqi<ret>"#,
-        indoc! {"\
-            hello world
-            #[|]#"},
+        "hello world\n#[|]#",
+        LineFeedHandling::AsIs,
     ))
     .await?;
 
@@ -1450,10 +1841,10 @@ async fn align_selections_with_varying_columns() -> anyhow::Result<()> {
         "},
         r"%sI<ret>&gg",
         indoc! {r"
-            #[I|]#    I  II I
+            #[|I    I  II I
             I    I  II IIIII
             I    I  II I
-            I    I  II IIIII
+            I    I  II IIIII]#
         "},
     ))
     .await?;
@@ -1529,14 +1920,14 @@ async fn macro_replay_clears_pending_count() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn macro_replay_isolates_repeated_iterations() -> anyhow::Result<()> {
-    test(("#[a|]#bcde", "Ql2Qgh2q", "ab#[c|]#de\n")).await?;
+    test(("#[a|]#bcde", "Ql2Qgh2q", "a#[b|]#cde\n")).await?;
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nested_macro_can_supply_count_to_outer_macro() -> anyhow::Result<()> {
-    test(("#[o|]#ne two", r#""bQ2Q"aQ"bqlQgh"aq"#, "on#[e|]# two\n")).await?;
+    test(("#[o|]#ne two", r#""bQ2Q"aQ"bqlQgh"aq"#, "#[on|]#e two\n")).await?;
 
     Ok(())
 }
@@ -1564,7 +1955,7 @@ async fn move_lines_counts_and_history() -> anyhow::Result<()> {
         ("a\nb\n#[|c]#", "99<C-k>", "#[|c]#\na\nb"),
         ("#[|a]#\nb\nc\nd", "2<C-j>u", "#[|a]#\nb\nc\nd"),
         ("#[|a]#\nb\nc\nd", "2<C-j>u<U>", "b\nc\n#[|a]#\nd"),
-        ("#[|a]#\nb\nc\nd", "v2<C-j>", "b\nc\n#[|a]#\nd"),
+        ("#[|]#a\nb\nc\nd", "v2<C-j>", "b\nc\n#[|]#a\nd"),
     ] {
         test((input, keys, expected, LineFeedHandling::AsIs)).await?;
     }

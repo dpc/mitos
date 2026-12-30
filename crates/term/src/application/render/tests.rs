@@ -741,42 +741,56 @@ async fn queued_focus_cleanup_preserves_prompts_created_after_the_focus_change(
     Ok(())
 }
 
+fn cursor_frame(app: &mut TestApplication) -> (Cursor, tui::buffer::Buffer) {
+    let area = app.compositor.size();
+    let mut buffer = tui::buffer::Buffer::empty(area);
+    let config = app.config.load();
+    let mut cx = Context {
+        config: crate::config::Context {
+            current: &config,
+            updates: &app.config_updates.0,
+        },
+        editor: &mut app.editor,
+        interaction: &mut app.interaction,
+        jobs: &mut app.jobs,
+        scroll: None,
+        image_picker: app.image_picker.as_ref(),
+        is_cursor_owner: false,
+    };
+    app.compositor.update(area, &mut cx);
+    let cursor = app
+        .compositor
+        .render(area, &mut buffer, &mut cx.draw_context());
+    (cursor, buffer)
+}
+
 #[tokio::test]
 async fn compositor_resolves_native_blocks_and_prompt_cursors() -> anyhow::Result<()> {
     use editor_config::BlockCursorRendering;
     use view::graphics::CursorKind;
 
     fn render_cursor(app: &mut TestApplication) -> Cursor {
-        let area = app.compositor.size();
-        let mut buffer = tui::buffer::Buffer::empty(area);
-        let config = app.config.load();
-        let mut cx = Context {
-            config: crate::config::Context {
-                current: &config,
-                updates: &app.config_updates.0,
-            },
-            editor: &mut app.editor,
-            interaction: &mut app.interaction,
-            jobs: &mut app.jobs,
-            scroll: None,
-            image_picker: app.image_picker.as_ref(),
-            is_cursor_owner: false,
-        };
-        app.compositor.update(area, &mut cx);
-        app.compositor
-            .render(area, &mut buffer, &mut cx.draw_context())
+        cursor_frame(app).0
     }
 
     let (mut app, _) = application(Args::default())?;
     let mut config = (*app.editor.config()).clone();
     config.welcome_screen = false;
-    config.cursor.shape.insert = CursorKind::Bar;
     app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(
         config.clone(),
     )));
     let (view, doc) = view::current_ref!(app.editor);
     let inner = view.inner_area(doc);
     let position = (inner.x, inner.y).into();
+    assert_eq!(
+        render_cursor(&mut app),
+        Cursor::Native(position, CursorKind::Bar, None)
+    );
+    config.cursor.shape.normal = CursorKind::Block;
+    config.cursor.shape.insert = CursorKind::Underline;
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(
+        config.clone(),
+    )));
     assert_eq!(render_cursor(&mut app), Cursor::Software(position));
 
     config.cursor.block_rendering = BlockCursorRendering::Native;
@@ -801,7 +815,7 @@ async fn compositor_resolves_native_blocks_and_prompt_cursors() -> anyhow::Resul
         render_cursor(&mut app),
         Cursor::Native(
             position,
-            CursorKind::Bar,
+            CursorKind::Underline,
             Some(theme::Color::Rgb(0xab, 0xcd, 0xef))
         )
     );
@@ -814,10 +828,13 @@ async fn compositor_resolves_native_blocks_and_prompt_cursors() -> anyhow::Resul
         crossterm::event::Event::FocusLost,
         crossterm::event::Event::FocusGained,
     ];
-    for event in focus_events {
-        app.handle_terminal_events(Ok(event)).await;
-        assert_eq!(render_cursor(&mut app), block);
-    }
+    let [blur, focus] = focus_events;
+    app.handle_terminal_events(Ok(blur)).await;
+    let (cursor, frame) = cursor_frame(&mut app);
+    assert_eq!(cursor, Cursor::Software(position));
+    assert_eq!(frame[(inner.x, inner.y)].bg, color.unwrap());
+    app.handle_terminal_events(Ok(focus)).await;
+    assert_eq!(render_cursor(&mut app), block);
 
     app.compositor.push(Box::new(crate::ui::Prompt::new(
         ":".into(),
@@ -858,6 +875,151 @@ async fn compositor_resolves_native_blocks_and_prompt_cursors() -> anyhow::Resul
         render_cursor(&mut app),
         Cursor::Native(_, CursorKind::Block, actual) if actual == color
     ));
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn edge_selections_style_exact_text_and_a_secondary_eof_cell() -> anyhow::Result<()> {
+    use editor_config::{WhitespaceRender, WhitespaceRenderValue};
+    use editor_core::{Range, Selection, Transaction};
+    use view::graphics::{Color, CursorKind};
+
+    let (mut app, _) = application(Args::default())?;
+    let mut config = (*app.editor.config()).clone();
+    config.welcome_screen = false;
+    config.whitespace.render = WhitespaceRender::Basic(WhitespaceRenderValue::All);
+    config.whitespace.characters.newline = 'N';
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+    app.editor.theme = theme::Theme::from(toml::Value::Table(toml::toml! {
+        "ui.selection" = { bg = "green" }
+        "ui.cursor" = { bg = "blue" }
+        "ui.cursor.primary" = { bg = "red" }
+    }));
+    let (view, doc) = view::current!(app.editor);
+    let edit = Transaction::change(
+        doc.text(),
+        [(0, doc.text().len_chars(), Some("a\r\n界".into()))].into_iter(),
+    );
+    view::editing::apply(doc, &edit, view.id)?;
+    let inner = view.inner_area(doc);
+
+    for (range, position) in [
+        (Range::new(0, 3), (inner.x, inner.y + 1)),
+        (Range::new(3, 0), (inner.x, inner.y)),
+    ] {
+        let (view, doc) = view::current!(app.editor);
+        doc.set_selection(
+            view.id,
+            Selection::new(vec![range, Range::point(4)].into(), 0),
+        );
+        let (cursor, frame) = cursor_frame(&mut app);
+        assert_eq!(
+            cursor,
+            Cursor::Native(position.into(), CursorKind::Bar, None)
+        );
+        assert_eq!(frame[(inner.x, inner.y)].bg, Color::Green);
+        let newline = &frame[(inner.x + 1, inner.y)];
+        assert_eq!(newline.symbol(), "N");
+        assert_eq!(newline.bg, Color::Green);
+        let unselected = &frame[(inner.x, inner.y + 1)];
+        assert_eq!(unselected.symbol(), "界");
+        assert_ne!(unselected.bg, Color::Green);
+        let eof = &frame[(inner.x + 2, inner.y + 1)];
+        assert_eq!(eof.symbol(), " ");
+        assert_eq!(eof.bg, Color::Blue);
+    }
+
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn mouse_selects_and_pastes_at_document_edges() -> anyhow::Result<()> {
+    use crate::compositor::Event;
+    use editor_core::{Range, Transaction};
+    use ui_core::input::{
+        KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind::{Down, Drag, Up},
+    };
+
+    let (mut app, _) = application(Args::default())?;
+    let mut config = (*app.editor.config()).clone();
+    config.welcome_screen = false;
+    config.mouse.enable = true;
+    config.mouse.middle_click_paste = true;
+    config.mouse.yank_register = 'm';
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+    let (view, doc) = view::current!(app.editor);
+    let edit = Transaction::change(
+        doc.text(),
+        [(0, doc.text().len_chars(), Some("a界b".into()))].into_iter(),
+    );
+    view::editing::apply(doc, &edit, view.id)?;
+    let inner = view.inner_area(doc);
+    app.update_components();
+
+    let send = |app: &mut TestApplication, kind, column, modifiers| {
+        let config = app.config.load();
+        let mut cx = Context {
+            config: crate::config::Context {
+                current: &config,
+                updates: &app.config_updates.0,
+            },
+            editor: &mut app.editor,
+            interaction: &mut app.interaction,
+            jobs: &mut app.jobs,
+            scroll: None,
+            image_picker: app.image_picker.as_ref(),
+            is_cursor_owner: false,
+        };
+        app.compositor.handle_event(
+            &Event::Mouse(MouseEvent {
+                kind,
+                column: inner.x + column,
+                row: inner.y,
+                modifiers,
+            }),
+            &mut cx,
+        )
+    };
+    let primary = |app: &TestApplication| {
+        let (view, doc) = view::current_ref!(app.editor);
+        doc.selection(view.id).primary()
+    };
+    let none = KeyModifiers::empty();
+
+    // A click on either display cell of a wide grapheme gives the same point.
+    for column in [1, 2] {
+        assert!(send(&mut app, Down(MouseButton::Left), column, none));
+        send(&mut app, Up(MouseButton::Left), column, none);
+        assert_eq!(primary(&app), Range::point(1));
+    }
+    assert!(app.editor.registers.read('m').is_none());
+
+    // A backward drag across just one grapheme selects it and mouse-yanks it.
+    assert!(send(&mut app, Down(MouseButton::Left), 3, none));
+    assert!(send(&mut app, Drag(MouseButton::Left), 2, none));
+    assert!(send(&mut app, Up(MouseButton::Left), 2, none));
+    assert_eq!(primary(&app), Range::new(2, 1));
+    assert_eq!(
+        app.editor
+            .registers
+            .read('m')
+            .and_then(|mut values| values.next())
+            .as_deref(),
+        Some("界"),
+    );
+
+    assert!(send(&mut app, Up(MouseButton::Right), 4, none));
+    assert_eq!(primary(&app), Range::point(3));
+    assert!(send(&mut app, Up(MouseButton::Middle), 3, none));
+    assert_eq!(
+        view::current_ref!(app.editor).1.text().to_string(),
+        "a界界b"
+    );
+    assert_eq!(primary(&app), Range::new(2, 3));
+
     assert!(app.close().await.is_empty());
     Ok(())
 }

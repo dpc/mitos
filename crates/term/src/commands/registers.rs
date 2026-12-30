@@ -2,7 +2,7 @@
 
 use super::{context::Context, mode::exit_select_mode};
 use editor_core::transform::PastePosition;
-use view::{document::Mode, info::Info, Editor};
+use view::{info::Info, Editor};
 
 pub(super) fn yank(cx: &mut Context) {
     if yank_impl(
@@ -28,6 +28,7 @@ pub(super) fn yank_to_primary_clipboard(cx: &mut Context) {
 
 fn yank_impl(editor: &mut Editor, register: char) -> bool {
     match editor.yank_selections(register) {
+        Ok(0) => false,
         Ok(selections) => {
             editor.set_status(format!(
                 "yanked {selections} selection{} to register {register}",
@@ -44,6 +45,7 @@ fn yank_impl(editor: &mut Editor, register: char) -> bool {
 
 pub(super) fn yank_joined_impl(editor: &mut Editor, separator: &str, register: char) -> bool {
     match editor.yank_joined_selections(register, separator) {
+        Ok(0) => false,
         Ok(selections) => {
             editor.set_status(format!(
                 "joined and yanked {selections} selection{} to register {register}",
@@ -86,7 +88,8 @@ pub(super) fn yank_joined_to_primary_clipboard(cx: &mut Context) {
 
 pub(crate) fn yank_main_selection_to_register(editor: &mut Editor, register: char) -> bool {
     match editor.yank_primary_selection(register) {
-        Ok(()) => {
+        Ok(false) => false,
+        Ok(true) => {
             editor.set_status(format!("yanked primary selection to register {register}"));
             true
         }
@@ -111,11 +114,10 @@ pub(super) fn yank_main_selection_to_primary_clipboard(cx: &mut Context) {
 
 pub(crate) fn paste_bracketed_value(cx: &mut Context, contents: String) {
     let count = cx.count();
-    let paste = match cx.editor.mode() {
-        Mode::Insert | Mode::Select => PastePosition::Cursor,
-        Mode::Normal => PastePosition::Before,
-    };
-    match cx.editor.paste_text(&contents, paste, count) {
+    match cx
+        .editor
+        .paste_text(&contents, PastePosition::Cursor, count)
+    {
         Ok(true) => exit_select_mode(cx),
         Ok(false) => (),
         Err(error) => cx.editor.set_error(|| error.to_string()),

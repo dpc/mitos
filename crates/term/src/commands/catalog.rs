@@ -304,18 +304,19 @@ impl MappableCommand {
         replace_with_yanked => super::registers::replace_with_yanked, "Replace with yanked text",
         replace_selections_with_clipboard => super::registers::replace_selections_with_clipboard, "Replace selections by clipboard content",
         replace_selections_with_primary_clipboard => super::registers::replace_selections_with_primary_clipboard, "Replace selections by primary clipboard",
-        paste_after => super::registers::paste_after, "Paste after selection",
-        paste_before => super::registers::paste_before, "Paste before selection",
-        paste_after_all => super::registers::paste_after_all, "Paste every register value after each selection",
-        paste_before_all => super::registers::paste_before_all, "Paste every register value before each selection",
-        paste_clipboard_after => super::registers::paste_clipboard_after, "Paste clipboard after selections",
-        paste_clipboard_before => super::registers::paste_clipboard_before, "Paste clipboard before selections",
-        paste_primary_clipboard_after => super::registers::paste_primary_clipboard_after, "Paste primary clipboard after selections",
-        paste_primary_clipboard_before => super::registers::paste_primary_clipboard_before, "Paste primary clipboard before selections",
+        paste_after => super::registers::paste_after, "Paste at the cursor (alias for paste_before)",
+        paste_before => super::registers::paste_before, "Paste at the cursor (alias for paste_after)",
+        paste_after_all => super::registers::paste_after_all, "Paste every register value at each cursor (alias for paste_before_all)",
+        paste_before_all => super::registers::paste_before_all, "Paste every register value at each cursor (alias for paste_after_all)",
+        paste_clipboard_after => super::registers::paste_clipboard_after, "Paste clipboard at each cursor (alias for paste_clipboard_before)",
+        paste_clipboard_before => super::registers::paste_clipboard_before, "Paste clipboard at each cursor (alias for paste_clipboard_after)",
+        paste_primary_clipboard_after => super::registers::paste_primary_clipboard_after, "Paste primary clipboard at each cursor (alias for paste_primary_clipboard_before)",
+        paste_primary_clipboard_before => super::registers::paste_primary_clipboard_before, "Paste primary clipboard at each cursor (alias for paste_primary_clipboard_after)",
         indent => super::editing::indent, "Indent selection",
         unindent => super::editing::unindent, "Unindent selection",
         format_selections => super::formatting::format_selections, "Format selection",
         join_lines => super::editing::join_selections, "Join lines inside selection",
+        join_selections_no_space => super::editing::join_selections_no_space, "Join lines inside selection without inserting a space",
         join_lines_and_select_spaces => super::editing::join_selections_space, "Join lines inside selection and select spaces",
         keep_selections => super::selection::keep_selections, "Keep selections matching regex",
         remove_selections => super::selection::remove_selections, "Remove selections matching regex",
@@ -687,14 +688,16 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["x", "xit"],
         doc: "Write changes to disk if the buffer is modified and then quit. Accepts an optional path (`:exit some/path.txt`).",
         action: CommandAction::Committed(super::application::typed::exit::<false>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "exit!",
         aliases: &["x!", "xit!"],
         doc: "Force write changes to disk, creating necessary subdirectories, if the buffer is modified and then quit. Accepts an optional path (`:exit! some/path.txt`).",
         action: CommandAction::Committed(super::application::typed::exit::<true>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "quit",
@@ -827,28 +830,32 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["w"],
         doc: "Write changes to disk. Accepts an optional path (`:write some/path.txt`).",
         action: CommandAction::Committed(super::files::typed::write::<false>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "write!",
         aliases: &["w!"],
         doc: "Force write changes to disk creating necessary subdirectories. Accepts an optional path (`:write! some/path.txt`).",
         action: CommandAction::Committed(super::files::typed::write::<true>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG,WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "write-buffer-close",
         aliases: &["wbc"],
         doc: "Write changes to disk and closes the buffer. Accepts an optional path (`:write-buffer-close some/path.txt`).",
         action: CommandAction::Committed(super::files::typed::write_buffer_close::<false>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG,WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "write-buffer-close!",
         aliases: &["wbc!"],
         doc: "Force write changes to disk creating necessary subdirectories and closes the buffer. Accepts an optional path (`:write-buffer-close! some/path.txt`).",
         action: CommandAction::Committed(super::files::typed::write_buffer_close::<true>),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG,WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "new",
@@ -900,14 +907,16 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["wq"],
         doc: "Write changes to disk and close the current view. Accepts an optional path (`:wq some/path.txt`).",
         action: CommandAction::Committed(super::application::typed::write_quit),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "write-quit!",
         aliases: &["wq!"],
         doc: "Write changes to disk and close the current view forcefully. Accepts an optional path (`:wq! some/path.txt`).",
         action: CommandAction::Committed(super::application::typed::force_write_quit),
-        args: CommandArgs::new(&[], &[completers::filename]).flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
+        args: CommandArgs::new(&[], &[completers::filename])
+            .flags(&[WRITE_NO_FORMAT_FLAG, WRITE_NO_CODE_ACTIONS_FLAG]),
     },
     TypableCommand {
         name: "write-all",
@@ -997,7 +1006,9 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         name: "primary-clipboard-yank",
         aliases: &[],
         doc: "Yank main selection into system primary clipboard.",
-        action: CommandAction::Committed(super::registers::typed::yank_main_selection_to_primary_clipboard),
+        action: CommandAction::Committed(
+            super::registers::typed::yank_main_selection_to_primary_clipboard,
+        ),
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
@@ -1010,14 +1021,14 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
     TypableCommand {
         name: "clipboard-paste-after",
         aliases: &[],
-        doc: "Paste system clipboard after selections.",
+        doc: "Paste system clipboard at each cursor (alias for clipboard-paste-before).",
         action: CommandAction::Committed(super::registers::typed::paste_clipboard_after),
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
         name: "clipboard-paste-before",
         aliases: &[],
-        doc: "Paste system clipboard before selections.",
+        doc: "Paste system clipboard at each cursor (alias for clipboard-paste-after).",
         action: CommandAction::Committed(super::registers::typed::paste_clipboard_before),
         args: CommandArgs::new(&[], &[]),
     },
@@ -1025,20 +1036,22 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         name: "clipboard-paste-replace",
         aliases: &[],
         doc: "Replace selections with content of system clipboard.",
-        action: CommandAction::Committed(super::registers::typed::replace_selections_with_clipboard),
+        action: CommandAction::Committed(
+            super::registers::typed::replace_selections_with_clipboard,
+        ),
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
         name: "primary-clipboard-paste-after",
         aliases: &[],
-        doc: "Paste primary clipboard after selections.",
+        doc: "Paste primary clipboard at each cursor (alias for paste_primary_clipboard_before).",
         action: CommandAction::Committed(super::registers::typed::paste_primary_clipboard_after),
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
         name: "primary-clipboard-paste-before",
         aliases: &[],
-        doc: "Paste primary clipboard before selections.",
+        doc: "Paste primary clipboard at each cursor (alias for paste_primary_clipboard_after).",
         action: CommandAction::Committed(super::registers::typed::paste_primary_clipboard_before),
         args: CommandArgs::new(&[], &[]),
     },
@@ -1046,7 +1059,9 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         name: "primary-clipboard-paste-replace",
         aliases: &[],
         doc: "Replace selections with content of system primary clipboard.",
-        action: CommandAction::Committed(super::registers::typed::replace_selections_with_primary_clipboard),
+        action: CommandAction::Committed(
+            super::registers::typed::replace_selections_with_primary_clipboard,
+        ),
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
@@ -1152,7 +1167,9 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &[],
         doc: "Open workspace command picker",
         action: CommandAction::Committed(super::lsp::typed::lsp_workspace_command),
-        args: CommandArgs::new(&[], &[completers::lsp_workspace_command]).rest(completers::none).raw_after(1),
+        args: CommandArgs::new(&[], &[completers::lsp_workspace_command])
+            .rest(completers::none)
+            .raw_after(1),
     },
     TypableCommand {
         name: "lsp-restart",
@@ -1307,7 +1324,9 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         aliases: &["toggle"],
         doc: "Toggle a config option at runtime.\nFor example to toggle smart case search, use `:toggle search.smart-case`.",
         action: CommandAction::Committed(super::config::toggle_option),
-        args: CommandArgs::new(&[completers::setting], &[]).rest(completers::none).raw_after(1),
+        args: CommandArgs::new(&[completers::setting], &[])
+            .rest(completers::none)
+            .raw_after(1),
     },
     TypableCommand {
         name: "get-option",
@@ -1329,49 +1348,49 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         doc: "Stably sort selected contents. Supports --numeric (-n), --natural (-N), --length (-l), --key (-k) REGEX and --ignore-leading-blanks (-b), plus --insensitive (-i) and --reverse (-r).",
         action: CommandAction::Committed(super::editing::typed::sort),
         args: CommandArgs::new(&[], &[]).flags(&[
-                Flag {
-                    name: "insensitive",
-                    alias: Some('i'),
-                    doc: "sort the ranges case-insensitively",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "reverse",
-                    alias: Some('r'),
-                    doc: "sort ranges in reverse order",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "numeric",
-                    alias: Some('n'),
-                    doc: "compare exact leading decimal numbers; missing numbers count as zero",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "natural",
-                    alias: Some('N'),
-                    doc: "compare digit runs numerically, such as item2 before item10",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "length",
-                    alias: Some('l'),
-                    doc: "compare Unicode character counts",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "ignore-leading-blanks",
-                    alias: Some('b'),
-                    doc: "ignore leading spaces and tabs in sort keys",
-                    ..Flag::DEFAULT
-                },
-                Flag {
-                    name: "key",
-                    alias: Some('k'),
-                    doc: "use the first regex match as the key; leave nonmatching selections in place",
-                    completions: Some(&[]),
-                },
-            ]),
+            Flag {
+                name: "insensitive",
+                alias: Some('i'),
+                doc: "sort the ranges case-insensitively",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "reverse",
+                alias: Some('r'),
+                doc: "sort ranges in reverse order",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "numeric",
+                alias: Some('n'),
+                doc: "compare exact leading decimal numbers; missing numbers count as zero",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "natural",
+                alias: Some('N'),
+                doc: "compare digit runs numerically, such as item2 before item10",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "length",
+                alias: Some('l'),
+                doc: "compare Unicode character counts",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "ignore-leading-blanks",
+                alias: Some('b'),
+                doc: "ignore leading spaces and tabs in sort keys",
+                ..Flag::DEFAULT
+            },
+            Flag {
+                name: "key",
+                alias: Some('k'),
+                doc: "use the first regex match as the key; leave nonmatching selections in place",
+                completions: Some(&[]),
+            },
+        ]),
     },
     TypableCommand {
         name: "reflow",
@@ -1388,20 +1407,32 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
-        name: "snippet-insert", aliases: &[], doc: "Insert a named user-defined snippet at the selections.",
-        action: CommandAction::Committed(super::snippets::typed::insert), args: CommandArgs::new(&[completers::none], &[]),
+        name: "snippet-insert",
+        aliases: &[],
+        doc: "Insert a named user-defined snippet at the selections.",
+        action: CommandAction::Committed(super::snippets::typed::insert),
+        args: CommandArgs::new(&[completers::none], &[]),
     },
     TypableCommand {
-        name: "snippet-reload", aliases: &[], doc: "Reload global and trusted workspace snippet definitions.",
-        action: CommandAction::Committed(super::snippets::typed::reload), args: CommandArgs::new(&[], &[]),
+        name: "snippet-reload",
+        aliases: &[],
+        doc: "Reload global and trusted workspace snippet definitions.",
+        action: CommandAction::Committed(super::snippets::typed::reload),
+        args: CommandArgs::new(&[], &[]),
     },
     TypableCommand {
-        name: "snippet-open", aliases: &[], doc: "Open the user snippet configuration or a named .toml file in snippets/.",
-        action: CommandAction::Committed(super::snippets::typed::open), args: CommandArgs::new(&[], &[completers::none]),
+        name: "snippet-open",
+        aliases: &[],
+        doc: "Open the user snippet configuration or a named .toml file in snippets/.",
+        action: CommandAction::Committed(super::snippets::typed::open),
+        args: CommandArgs::new(&[], &[completers::none]),
     },
     TypableCommand {
-        name: "snippet-open-workspace", aliases: &[], doc: "Open the workspace snippet configuration or a named .toml file in .mitos/snippets/.",
-        action: CommandAction::Committed(super::snippets::typed::open_workspace), args: CommandArgs::new(&[], &[completers::none]),
+        name: "snippet-open-workspace",
+        aliases: &[],
+        doc: "Open the workspace snippet configuration or a named .toml file in .mitos/snippets/.",
+        action: CommandAction::Committed(super::snippets::typed::open_workspace),
+        args: CommandArgs::new(&[], &[completers::none]),
     },
     TypableCommand {
         name: "plugins",
@@ -1766,7 +1797,7 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         doc: "Mark the current workspace as never-prompt. Never prompts for trust again.",
         action: CommandAction::Committed(super::workspace::exclude_workspace),
         args: CommandArgs::new(&[], &[]).rest(completers::none),
-    }
+    },
 ];
 
 pub static TYPABLE_COMMAND_MAP: LazyLock<HashMap<&'static str, &'static TypableCommand>> =

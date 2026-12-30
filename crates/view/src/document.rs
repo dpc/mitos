@@ -409,9 +409,19 @@ impl Document {
 
     /// Select text within the [`Document`].
     pub fn set_selection(&mut self, view_id: ViewId, selection: Selection) {
-        // TODO: use a transaction?
-        self.update_selection(view_id, selection);
+        self.try_set_selection(view_id, selection)
+            .expect("internal selections must use valid document edges");
+    }
+
+    /// Reject invalid external edges without changing view state or notifying observers.
+    pub fn try_set_selection(
+        &mut self,
+        view_id: ViewId,
+        selection: Selection,
+    ) -> Result<(), editor_core::selection::SelectionBoundsError> {
+        self.try_update_selection(view_id, selection)?;
         self.selection_did_change(view_id);
+        Ok(())
     }
 
     /// An explicit location takes precedence over a remembered opening position.
@@ -428,15 +438,9 @@ impl Document {
         self.report_hook_errors(errors)
     }
 
-    /// Find the origin selection of the text in a document, i.e. where
-    /// a single cursor would go if it were on the first grapheme. If
-    /// the text is empty, returns (0, 0).
+    /// Return a point before the first grapheme, including for empty buffers.
     pub fn origin(&self) -> Range {
-        if self.text().len_chars() == 0 {
-            return Range::new(0, 0);
-        }
-
-        Range::new(0, 1).grapheme_aligned(self.text().slice(..))
+        Range::point(0)
     }
 
     /// Get the line of cursor for the primary selection
@@ -1158,6 +1162,25 @@ mod test {
         assert_eq!(doc.selection(first).primary(), doc.origin());
         assert_eq!(doc.view_offset(first), ViewPosition::default());
         assert!(doc.jump_labels(first).is_none());
+    }
+
+    #[tokio::test]
+    async fn points_survive_alignment_and_invalid_external_edges_leave_view_unchanged() {
+        let mut doc = test_document("e\u{301}\r\n");
+        let mut views = slotmap::SlotMap::<ViewId, ()>::with_key();
+        let view = views.insert(());
+        doc.ensure_view_init(view);
+        assert_eq!(doc.selection(view), &Selection::point(0));
+        doc.try_set_selection(view, Selection::point(3)).unwrap();
+        assert_eq!(doc.selection(view), &Selection::point(2));
+        assert!(doc
+            .try_set_selection(view, Selection::single(0, 5))
+            .is_err());
+        assert_eq!(doc.selection(view), &Selection::point(2));
+        doc.try_set_selection(view, Selection::point(4)).unwrap();
+        let edit = Transaction::insert(doc.text(), doc.selection(view), "界".into());
+        doc.apply(edit.changes()).unwrap();
+        assert_eq!(doc.selection(view), &Selection::point(5));
     }
 
     #[tokio::test]

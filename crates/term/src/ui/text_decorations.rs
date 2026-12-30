@@ -43,7 +43,9 @@ impl Decoration for Cursor<'_> {
         if grapheme.is_virtual() {
             return self.primary_cursor;
         }
-        if renderer.column_in_bounds(grapheme.visual_pos.col, grapheme.width())
+        // A beam marks the edge and needs only its own terminal cell, even
+        // when the grapheme to its right is wider than the remaining viewport.
+        if renderer.column_in_bounds(grapheme.visual_pos.col, 1)
             && renderer.offset.row <= grapheme.visual_pos.row
         {
             let position = grapheme.visual_pos - renderer.offset;

@@ -2,16 +2,24 @@
 
 use crate::{
     line_ending::{get_line_ending_of_str, normalize_line_endings},
+    selection::effective_char_range,
     LineEnding, Range, Rope, Selection, SmallVec, Tendril, Transaction,
 };
 use stdx::rope::RopeExt as _;
 
-/// Where pasted text is inserted relative to each selected range.
+/// Names for the same cursor-edge paste, retained for existing callers.
 #[derive(Debug, Clone, Copy)]
 pub enum PastePosition {
     Before,
     After,
     Cursor,
+}
+
+/// Whether the paste selects its contents or leaves insertion points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteSelection {
+    Selected,
+    Points,
 }
 
 fn replacement_values<'a, T: AsRef<str>>(
@@ -43,14 +51,14 @@ fn replacement_values<'a, T: AsRef<str>>(
 ///
 /// Values are normalized to `line_ending`, repeated `count` times, and assigned
 /// in selection order. If there are fewer values, reuse the last one. A value
-/// ending in a newline makes before/after insertion linewise. Cursor insertion
-/// remains characterwise. The returned selection preserves direction and primary.
+/// ending in a newline inserts at the start of the cursor's line. Otherwise the
+/// paste inserts at the cursor edge. Selected results preserve direction and primary.
 /// An empty value list or a zero count returns `None`.
 pub fn paste<T: AsRef<str>>(
     doc: &Rope,
     selection: &Selection,
     values: &[T],
-    position: PastePosition,
+    result: PasteSelection,
     count: usize,
     line_ending: LineEnding,
 ) -> Option<(Transaction, Selection)> {
@@ -61,30 +69,30 @@ pub fn paste<T: AsRef<str>>(
     let mut offset = 0;
     let mut ranges = SmallVec::with_capacity(selection.len());
     let transaction = Transaction::change_by_selection(doc, selection, |range| {
-        let pos = insert_position(doc, range, position, linewise);
+        let pos = insert_position(doc, range, linewise);
         let value = replacements.next().unwrap(); // The last value repeats indefinitely.
         let len = value.chars().count();
         let start = pos + offset;
-        ranges.push(Range::new(start, start + len).with_direction(range.direction()));
+        ranges.push(match result {
+            PasteSelection::Points => Range::point(start + len),
+            PasteSelection::Selected => {
+                Range::new(start, start + len).with_direction(range.direction())
+            }
+        });
         offset += len;
         (pos, pos, Some(value))
     });
     Some((
         transaction,
-        Selection::new(ranges, selection.primary_index()),
+        Selection::new_unaligned(ranges, selection.primary_index()),
     ))
 }
 
-fn insert_position(doc: &Rope, range: &Range, position: PastePosition, linewise: bool) -> usize {
-    match (position, linewise) {
-        (PastePosition::Before, true) => doc.line_to_char_idx(doc.char_to_line_idx(range.from())),
-        (PastePosition::After, true) => {
-            let line = range.line_range(doc.slice(..)).1;
-            doc.line_to_char_idx((line + 1).min(doc.len_lines(stdx::rope::LINE_TYPE)))
-        }
-        (PastePosition::Before, false) => range.from(),
-        (PastePosition::After, false) => range.to(),
-        (PastePosition::Cursor, _) => range.cursor(doc.slice(..)),
+fn insert_position(doc: &Rope, range: &Range, linewise: bool) -> usize {
+    if linewise {
+        doc.line_to_char_idx(doc.char_to_line_idx(range.head))
+    } else {
+        range.head
     }
 }
 
@@ -101,7 +109,7 @@ pub fn paste_all<T: AsRef<str>>(
     doc: &Rope,
     selection: &Selection,
     values: &[T],
-    position: PastePosition,
+    result: PasteSelection,
     count: usize,
     line_ending: LineEnding,
 ) -> Option<(Transaction, Selection)> {
@@ -141,22 +149,27 @@ pub fn paste_all<T: AsRef<str>>(
     let mut offset = 0;
     let mut ranges = SmallVec::with_capacity(selection.len() * spans.len());
     let transaction = Transaction::change_by_selection(doc, selection, |range| {
-        let pos = insert_position(doc, range, position, linewise);
+        let pos = insert_position(doc, range, linewise);
         let start = pos + offset;
-        ranges.extend(spans.iter().map(|&(from, to)| {
-            Range::new(start + from, start + to).with_direction(range.direction())
-        }));
+        match result {
+            PasteSelection::Points => ranges.push(Range::point(start + block_len)),
+            PasteSelection::Selected => ranges.extend(spans.iter().map(|&(from, to)| {
+                Range::new(start + from, start + to).with_direction(range.direction())
+            })),
+        }
         offset += block_len;
         (pos, pos, Some(block.clone()))
     });
-    Some((
-        transaction,
-        Selection::new(ranges, selection.primary_index() * spans.len()),
-    ))
+    let primary = selection.primary_index()
+        * match result {
+            PasteSelection::Selected => spans.len(),
+            PasteSelection::Points => 1,
+        };
+    Some((transaction, Selection::new_unaligned(ranges, primary)))
 }
 
-/// Replace nonempty selections with normalized, repeated values in selection order.
-/// Empty ranges do not consume a value. Remaining ranges reuse the last value.
+/// Replace character operands with normalized, repeated values in selection order.
+/// Points at EOF do not consume a value. Remaining operands reuse the last value.
 /// The transaction maps existing selections through the edits as usual.
 pub fn replace_selection_contents<T: AsRef<str>>(
     doc: &Rope,
@@ -167,8 +180,10 @@ pub fn replace_selection_contents<T: AsRef<str>>(
 ) -> Option<Transaction> {
     let mut replacements = replacement_values(values, line_ending, count)?;
     Some(Transaction::change_by_selection(doc, selection, |range| {
-        let value = (!range.is_empty()).then(|| replacements.next().unwrap());
-        (range.from(), range.to(), value)
+        let Some(operand) = effective_char_range(doc.slice(..), *range) else {
+            return (range.head, range.head, None);
+        };
+        (operand.from(), operand.to(), replacements.next())
     }))
 }
 
@@ -181,14 +196,14 @@ mod tests {
     fn paste_preserves_character_offsets_direction_and_primary() {
         let mut text = Rope::from("a b c");
         let selection = Selection::new(
-            smallvec![Range::new(0, 1), Range::new(3, 2), Range::new(4, 5)],
+            smallvec![Range::new(0, 1), Range::new(4, 3), Range::new(4, 5)],
             1,
         );
         let (transaction, inserted) = paste(
             &text,
             &selection,
             &["界", "e\u{301}"],
-            PastePosition::After,
+            PasteSelection::Selected,
             2,
             LineEnding::LF,
         )
@@ -207,21 +222,23 @@ mod tests {
         for ending in [LineEnding::LF, LineEnding::Crlf] {
             let newline = ending.as_str();
             let original = Rope::from(format!("a{newline}b"));
-            for (position, expected) in [
-                (PastePosition::Before, format!("a{newline}界{newline}b")),
-                (PastePosition::After, format!("a{newline}b界{newline}")),
-            ] {
-                let mut text = original.clone();
-                let selection = Selection::single(text.len_chars() - 1, text.len_chars());
-                let (transaction, inserted) =
-                    paste(&text, &selection, &["界\r\n"], position, 1, ending).unwrap();
-                assert!(transaction.apply(&mut text));
-                assert_eq!(text, expected.as_str());
-                assert_eq!(
-                    inserted.primary().fragment(text.slice(..)),
-                    format!("界{newline}")
-                );
-            }
+            let mut text = original.clone();
+            let selection = Selection::single(text.len_chars() - 1, text.len_chars());
+            let (transaction, inserted) = paste(
+                &text,
+                &selection,
+                &["界\r\n"],
+                PasteSelection::Selected,
+                1,
+                ending,
+            )
+            .unwrap();
+            assert!(transaction.apply(&mut text));
+            assert_eq!(text, format!("a{newline}界{newline}b").as_str());
+            assert_eq!(
+                inserted.primary().fragment(text.slice(..)),
+                format!("界{newline}")
+            );
         }
     }
 
@@ -233,17 +250,17 @@ mod tests {
             &text,
             &selection,
             &["界", "", "x\r\ny"],
-            PastePosition::After,
+            PasteSelection::Selected,
             1,
             LineEnding::LF,
         )
         .unwrap();
         assert!(transaction.apply(&mut text));
-        // The paste after `a` holds both values; the separator newline is not selected.
-        assert_eq!(text, "a界\nx\nyb界\nx\ny\n");
+        // Both heads are after `a`, so the two pasted blocks are adjacent.
+        assert_eq!(text, "a界\nx\ny界\nx\nyb\n");
         let fragments: Vec<_> = inserted.fragments(text.slice(..)).collect();
         assert_eq!(fragments, ["界", "x\ny", "界", "x\ny"]);
-        assert_eq!(inserted.ranges()[2], Range::new(8, 7));
+        assert_eq!(inserted.ranges()[2], Range::new(7, 6));
         assert_eq!(inserted.primary_index(), 2);
     }
 
@@ -255,13 +272,13 @@ mod tests {
             &text,
             &selection,
             &["one\n", "two"],
-            PastePosition::After,
+            PasteSelection::Selected,
             2,
             LineEnding::Crlf,
         )
         .unwrap();
         assert!(transaction.apply(&mut text));
-        assert_eq!(text, "a\r\none\r\none\r\ntwotwo\r\nb\r\n");
+        assert_eq!(text, "one\r\none\r\ntwotwo\r\na\r\nb\r\n");
         let fragments: Vec<_> = inserted.fragments(text.slice(..)).collect();
         assert_eq!(fragments, ["one\r\none\r\n", "twotwo\r\n"]);
     }
@@ -270,37 +287,37 @@ mod tests {
     fn linewise_paste_all_keeps_ranges_when_destinations_share_a_line() {
         for ending in [LineEnding::LF, LineEnding::Crlf] {
             let newline = ending.as_str();
-            for position in [PastePosition::Before, PastePosition::After] {
-                let mut text = Rope::from(format!("ab{newline}"));
-                let selection = Selection::new(smallvec![Range::new(0, 1), Range::new(2, 1)], 1);
-                let (transaction, inserted) =
-                    paste_all(&text, &selection, &["界\n", "é\n"], position, 1, ending).unwrap();
-                assert!(transaction.apply(&mut text));
-                let block = format!("界{newline}é{newline}");
-                let expected = match position {
-                    PastePosition::Before => format!("{block}{block}ab{newline}"),
-                    PastePosition::After => format!("ab{newline}{block}{block}"),
-                    PastePosition::Cursor => unreachable!(),
-                };
-                assert_eq!(text, expected.as_str());
-                let fragments: Vec<_> = inserted.fragments(text.slice(..)).collect();
-                let first = format!("界{newline}");
-                let second = format!("é{newline}");
-                assert_eq!(
-                    fragments,
-                    [
-                        first.as_str(),
-                        second.as_str(),
-                        first.as_str(),
-                        second.as_str()
-                    ]
-                );
-                assert_eq!(inserted.primary_index(), 2);
-                assert_eq!(
-                    inserted.primary().direction(),
-                    selection.primary().direction()
-                );
-            }
+            let mut text = Rope::from(format!("ab{newline}"));
+            let selection = Selection::new(smallvec![Range::new(0, 1), Range::new(2, 1)], 1);
+            let (transaction, inserted) = paste_all(
+                &text,
+                &selection,
+                &["界\n", "é\n"],
+                PasteSelection::Selected,
+                1,
+                ending,
+            )
+            .unwrap();
+            assert!(transaction.apply(&mut text));
+            let block = format!("界{newline}é{newline}");
+            assert_eq!(text, format!("{block}{block}ab{newline}").as_str());
+            let fragments: Vec<_> = inserted.fragments(text.slice(..)).collect();
+            let first = format!("界{newline}");
+            let second = format!("é{newline}");
+            assert_eq!(
+                fragments,
+                [
+                    first.as_str(),
+                    second.as_str(),
+                    first.as_str(),
+                    second.as_str()
+                ]
+            );
+            assert_eq!(inserted.primary_index(), 2);
+            assert_eq!(
+                inserted.primary().direction(),
+                selection.primary().direction()
+            );
         }
     }
 
@@ -313,7 +330,7 @@ mod tests {
                 &text,
                 &selection,
                 values,
-                PastePosition::After,
+                PasteSelection::Selected,
                 1,
                 LineEnding::LF
             )
@@ -322,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn replacement_skips_cursors_and_reuses_the_last_value() {
+    fn replacement_resolves_points_and_reuses_the_last_value() {
         let mut text = Rope::from("a b c");
         let selection = Selection::new(
             smallvec![Range::point(0), Range::new(2, 3), Range::new(4, 5)],
@@ -331,7 +348,7 @@ mod tests {
         let transaction =
             replace_selection_contents(&text, &selection, &["界\n"], 2, LineEnding::Crlf).unwrap();
         assert!(transaction.apply(&mut text));
-        assert_eq!(text, "a 界\r\n界\r\n 界\r\n界\r\n");
+        assert_eq!(text, "界\r\n界\r\n 界\r\n界\r\n 界\r\n界\r\n");
     }
 
     #[test]
@@ -342,7 +359,7 @@ mod tests {
             &text,
             &selection,
             &[] as &[&str],
-            PastePosition::Before,
+            PasteSelection::Selected,
             1,
             LineEnding::LF
         )

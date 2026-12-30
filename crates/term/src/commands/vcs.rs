@@ -5,7 +5,10 @@ use crate::{
     ui::{overlay::overlaid, Picker, PickerColumn},
 };
 use ::vcs::{FileChange, FileStatus, Hunk};
-use editor_core::{movement::Direction, Range, RopeSlice, Selection};
+use editor_core::{
+    movement::{Direction, Movement, TargetSelection},
+    Range, RopeSlice, Selection,
+};
 use std::{error::Error, path::Path};
 use stdx::rope::RopeExt as _;
 use theme::icons::ICONS;
@@ -504,6 +507,7 @@ fn goto_first_change_impl(cx: &mut Context, reverse: bool) {
     ) {
         return;
     }
+    let mode = cx.editor.mode();
     let editor = &mut cx.editor;
     let (view, doc) = current!(editor);
     if let Some(handle) = doc.diff_handle() {
@@ -517,7 +521,13 @@ fn goto_first_change_impl(cx: &mut Context, reverse: bool) {
             diff.nth_hunk(idx)
         };
         if hunk != Hunk::NONE {
-            let range = hunk_range(hunk, doc.text().slice(..));
+            let target = hunk_range(hunk, doc.text().slice(..));
+            let direction = if reverse {
+                Direction::Backward
+            } else {
+                Direction::Forward
+            };
+            let range = select_hunk(doc.selection(view.id).primary(), target, direction, mode);
             push_jump(view, doc);
             doc.set_selection(view.id, Selection::single(range.anchor, range.head));
         }
@@ -587,17 +597,7 @@ fn goto_next_change_impl(cx: &mut Context, direction: Direction) {
             };
             let hunk = diff.nth_hunk(hunk_idx);
             let new_range = hunk_range(hunk, doc_text);
-            if mode == Mode::Select {
-                let head = if new_range.head < range.anchor {
-                    new_range.anchor
-                } else {
-                    new_range.head
-                };
-
-                Range::new(range.anchor, head)
-            } else {
-                new_range.with_direction(direction)
-            }
+            select_hunk(range, new_range, direction, mode)
         });
 
         push_jump(view, doc);
@@ -609,16 +609,21 @@ fn goto_next_change_impl(cx: &mut Context, direction: Direction) {
     cx.editor.apply_motion(motion);
 }
 
+fn select_hunk(range: Range, target: Range, direction: Direction, mode: Mode) -> Range {
+    let movement = if mode == Mode::Select {
+        Movement::Extend
+    } else {
+        Movement::Move
+    };
+    TargetSelection::directional(target, direction).apply(range, movement)
+}
+
 /// Returns the [Range] for a [Hunk] in the given text.
 /// Additions and modifications cover the added and modified ranges.
 /// Deletions are represented as the point at the start of the deletion hunk.
 pub(super) fn hunk_range(hunk: Hunk, text: RopeSlice) -> Range {
     let anchor = text.line_to_char_idx(hunk.after.start as usize);
-    let head = if hunk.after.is_empty() {
-        anchor + 1
-    } else {
-        text.line_to_char_idx(hunk.after.end as usize)
-    };
+    let head = text.line_to_char_idx(hunk.after.end as usize);
 
     Range::new(anchor, head)
 }

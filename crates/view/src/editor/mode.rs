@@ -5,7 +5,7 @@ use crate::editing::{
     insert::{CommentContinuation, LineBoundary, Open},
     EditError,
 };
-use editor_core::{graphemes, Range, Transaction};
+use editor_core::Range;
 use stdx::rope::RopeExt as _;
 
 use crate::{document::Mode, events::ModeDidChange, features, Document, Editor, View};
@@ -14,6 +14,10 @@ impl Editor {
     /// Change editing mode once, invalidating work from the previous mode before
     /// notifying observers. Frontends retain presentation and input replay behavior.
     pub fn set_mode(&mut self, mode: Mode) {
+        self.change_mode(mode, false);
+    }
+
+    fn change_mode(&mut self, mode: Mode, collapse_for_insert: bool) {
         if mode == Mode::Insert
             && self
                 .tree
@@ -43,8 +47,13 @@ impl Editor {
         if old == Mode::Insert && has_document {
             self.finish_insert_mode();
         }
-        if mode == Mode::Select && has_document {
-            self.prepare_select_mode();
+        if has_document && (collapse_for_insert || (old == Mode::Normal && mode == Mode::Select)) {
+            let (view, doc) = current!(self);
+            let selection = doc
+                .selection(view.id)
+                .clone()
+                .transform(|range| Range::point(range.head));
+            doc.set_selection(view.id, selection);
         }
         features::signature_help::mode_changed(self, old);
         for (view, _) in self.tree.views_mut() {
@@ -67,80 +76,35 @@ impl Editor {
         self.redraw().request();
     }
 
-    /// Switch into normal mode, including cursor and indentation restoration.
+    /// Switch to Normal without moving the cursor, apart from removing auto-indent on a blank line.
     pub fn enter_normal_mode(&mut self) {
         self.set_mode(Mode::Normal);
     }
 
-    /// Insert at the start of each selection, retaining its extent while typing.
+    /// Insert at each selection's head, collapsing its extent.
     pub fn enter_insert_mode(&mut self) {
-        let (view, doc) = current!(self);
-        doc.set_append_cursor_restoration(view.id, false);
-        let selection = doc
-            .selection(view.id)
-            .clone()
-            .transform(|range| Range::new(range.to(), range.from()));
-        doc.set_selection(view.id, selection);
-        self.set_mode(Mode::Insert);
+        self.change_mode(Mode::Insert, true);
     }
 
-    /// Append after each selection. Failure to make room at EOF leaves mode and cursors alone.
+    /// Append at the same edge as insert mode.
     pub fn enter_append_mode(&mut self) -> Result<(), EditError> {
-        let (view, doc) = current!(self);
-        let end = doc.text().len_chars();
-        let last = doc
-            .selection(view.id)
-            .iter()
-            .last()
-            .expect("selection is nonempty");
-        if !last.is_empty() && last.to() == end {
-            let transaction = Transaction::change(
-                doc.text(),
-                [(end, end, Some(doc.line_ending.as_str().into()))].into_iter(),
-            );
-            editing::apply(doc, &transaction, view.id)?;
+        let (_, doc) = current!(self);
+        if doc.is_readonly() {
+            return Err(EditError::ReadOnlyDocument);
         }
-        let text = doc.text().slice(..);
-        let mut previous_end = 0;
-        let selection = doc.selection(view.id).clone().transform(|range| {
-            let to = graphemes::next_grapheme_boundary(text, range.to());
-            let from = range.from().max(previous_end);
-            previous_end = to;
-            Range::new(from, to)
-        });
-        doc.set_append_cursor_restoration(view.id, true);
-        doc.set_selection(view.id, selection);
-        self.set_mode(Mode::Insert);
+        self.enter_insert_mode();
         Ok(())
     }
 
-    /// Select text, expanding an empty EOF cursor over the preceding grapheme.
+    /// Enter Select, anchoring new selections at the current cursor positions.
     pub fn enter_select_mode(&mut self) {
         self.set_mode(Mode::Select);
     }
 
-    fn prepare_select_mode(&mut self) {
-        let (view, doc) = current!(self);
-        let text = doc.text().slice(..);
-        let selection = doc.selection(view.id).clone().transform(|range| {
-            if range.is_empty() && range.head == text.len_chars() {
-                Range::new(
-                    graphemes::prev_grapheme_boundary(text, range.anchor),
-                    range.head,
-                )
-            } else {
-                range
-            }
-        });
-        doc.set_selection(view.id, selection);
-    }
-
     /// Move to line boundaries, indenting empty lines before entering insert mode.
     pub fn insert_at_line_boundary(&mut self, boundary: LineBoundary) -> Result<(), EditError> {
-        let extend = self.mode() == Mode::Select;
         let (view, doc) = current!(self);
-        editing::insert::insert_at_line_boundary(doc, view.id, boundary, extend)?;
-        doc.set_append_cursor_restoration(view.id, false);
+        editing::insert::insert_at_line_boundary(doc, view.id, boundary)?;
         self.set_mode(Mode::Insert);
         Ok(())
     }
@@ -154,7 +118,6 @@ impl Editor {
     ) -> Result<(), EditError> {
         let (view, doc) = current!(self);
         editing::insert::open_lines(doc, view.id, open, comments, count)?;
-        doc.set_append_cursor_restoration(view.id, false);
         self.set_mode(Mode::Insert);
         Ok(())
     }
@@ -164,22 +127,6 @@ impl Editor {
 
         if let Err(error) = try_restore_indent(doc, view) {
             self.set_error(|| error.to_string());
-        }
-        let (view, doc) = current!(self);
-
-        // if leaving append mode, move cursor back by 1
-        if doc.take_append_cursor_restoration(view.id) {
-            let text = doc.text().slice(..);
-            let selection = doc.selection(view.id).clone().transform(|range| {
-                let mut head = range.to();
-                if range.head > range.anchor {
-                    head = graphemes::prev_grapheme_boundary(text, head);
-                }
-
-                Range::new(range.from(), head)
-            });
-
-            doc.set_selection(view.id, selection);
         }
     }
 }

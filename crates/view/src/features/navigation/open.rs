@@ -1,8 +1,11 @@
 //! Apply server-provided document locations without frontend or transport state.
 
-use crate::{align_view, editor::Action, Align, DocumentId, Editor};
+use crate::{align_view, document::Mode, editor::Action, Align, DocumentId, Editor};
 use anyhow::{Context, Result};
-use editor_core::{Selection, Uri};
+use editor_core::{
+    movement::{Movement, TargetSelection},
+    Selection, Uri,
+};
 use lsp_client::{lsp, util::lsp_range_to_range, OffsetEncoding};
 
 impl Editor {
@@ -20,6 +23,11 @@ impl Editor {
             .context("document location requires a local file URI")?;
         // A server can reposition the cursor in the focused document while typing.
         // Reopening that document would switch the editor to normal mode.
+        let movement = if self.mode() == Mode::Select && !matches!(action, Action::Load) {
+            Movement::Extend
+        } else {
+            Movement::Move
+        };
         let focused = self
             .tree
             .try_get(self.tree.focus())
@@ -46,10 +54,11 @@ impl Editor {
         if let Some(range) = selection {
             let doc = self.documents.get_mut(&document).unwrap();
             if let Some(range) = lsp_range_to_range(doc.text(), range, encoding) {
-                // Keep the cursor at the start of the destination symbol.
-                let selection = Selection::single(range.head, range.anchor);
+                let range = range.grapheme_aligned(doc.text().slice(..));
                 if let Some(view) = target {
-                    doc.set_selection(view, selection);
+                    let range = TargetSelection::nondirectional(range)
+                        .apply(doc.selection(view).primary(), movement);
+                    doc.set_selection(view, Selection::from(range));
                     if in_place {
                         // Keep the user's scroll position. Only scroll if the cursor would leave the view.
                         self.ensure_cursor_in_view(view);
@@ -57,7 +66,8 @@ impl Editor {
                         align_view(doc, self.tree.get_mut(view), Align::Center);
                     }
                 } else {
-                    doc.pending_navigation = Some(selection);
+                    // There is no displayed anchor to extend in a hidden buffer.
+                    doc.pending_navigation = Some(Selection::from(range.flip()));
                 }
             } else {
                 log::warn!("LSP document position out of bounds: {range:?}");

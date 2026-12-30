@@ -37,6 +37,7 @@ pub fn sort_selection_contents(
     selection: &Selection,
     options: &SortOptions<'_>,
 ) -> Option<Transaction> {
+    let selection = crate::selection::effective_char_selection(doc.slice(..), selection)?;
     if selection.len() < 2 {
         return None;
     }
@@ -463,7 +464,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mapped = selection.clone().map(transaction.changes());
+        let mapped = selection.clone().map_no_normalize(transaction.changes());
         assert!(transaction.apply(&mut doc));
         let (expected, expected_selection) =
             crate::test::print("#(a1|)#\r\n gap #[|界2]# / #(10|)#");

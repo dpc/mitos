@@ -4,7 +4,7 @@ mod text;
 pub use text::{move_text, LineBoundary, TextMotion, WordMotionTarget};
 
 use crate::{Align, Document, View};
-use editor_core::movement::{Direction, Movement};
+use editor_core::movement::{DestinationMotion, Direction, Movement};
 use text_layout::{char_idx_at_visual_offset, visual_offset_from_block};
 
 /// Which line boundaries a vertical motion follows.
@@ -137,7 +137,7 @@ pub fn scroll(
                 let primary = selection.primary_index();
                 selection.replace(
                     primary,
-                    range.put_cursor(layout.text, head, behaviour == Movement::Extend),
+                    DestinationMotion::Relocation.apply(range, head, behaviour),
                 )
             })
         }
@@ -178,7 +178,7 @@ pub fn goto_window(
     let selection = doc
         .selection(view.id)
         .clone()
-        .transform(|range| range.put_cursor(layout.text, position, behaviour == Movement::Extend));
+        .transform(|range| DestinationMotion::Relocation.apply(range, position, behaviour));
     drop(layout);
     doc.set_selection(view.id, selection);
 }
@@ -311,7 +311,7 @@ mod tests {
             1,
             Movement::Extend,
         );
-        assert_eq!(doc.selection(view.id).primary().anchor, 28);
+        assert_eq!(doc.selection(view.id).primary().anchor, 27);
         assert_eq!(
             doc.selection(view.id)
                 .primary()

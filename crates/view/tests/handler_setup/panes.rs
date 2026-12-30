@@ -65,7 +65,7 @@ async fn same_document_splits_publish_the_copied_selection_and_viewport() -> any
         let mut f = Fixture::new(&text)?;
         let (source, doc) = current_ref!(f.editor);
         let (source, id) = (source.id, doc.id());
-        let selection = Selection::single(175, 180);
+        let selection = Selection::single(175, 179);
         let offset = ViewPosition {
             anchor: 150,
             ..ViewPosition::default()

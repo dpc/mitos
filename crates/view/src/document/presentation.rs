@@ -94,7 +94,7 @@ impl<'a> PresentedDocument<'a> {
     }
     pub fn cursor_line(self, view: ViewId) -> usize {
         self.text()
-            .char_to_line_idx(self.selection(view).primary().cursor(self.text().slice(..)))
+            .char_to_line_idx(self.selection(view).primary().head)
     }
     pub fn view_offset(self, view: ViewId) -> crate::view::ViewPosition {
         self.presentation.map_or_else(
@@ -217,10 +217,7 @@ pub(super) fn map_view(
     text: &Rope,
 ) {
     folds.apply_changes(changes);
-    *selection = selection
-        .clone()
-        .map(changes)
-        .ensure_invariants(text.slice(..));
+    *selection = selection.clone().map(changes, text.slice(..));
     position.anchor = changes.map_pos(position.anchor, editor_core::Assoc::Before);
     folds.reveal(selection, text.slice(..));
 }
@@ -365,7 +362,6 @@ impl Document {
                 &mut presentation.snippet,
                 origin,
                 state.selection.clone(),
-                presentation.buffer.text(),
                 changed,
             );
         }
@@ -436,7 +432,7 @@ mod tests {
             presentation.document_highlights(view),
             Some(std::slice::from_ref(&(3..6)))
         );
-        assert_eq!(presentation.selection(view), &Selection::single(3, 4));
+        assert_eq!(presentation.selection(view), &Selection::point(3));
         assert!(presentation.code_action_hints(view));
         assert_eq!(
             presentation.inlay_hints(view).unwrap().type_inlay_hints[0].char_idx,

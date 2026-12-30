@@ -1,6 +1,10 @@
 //! Symbol renaming bound to the document and server that prepared it.
 
 use anyhow::{bail, ensure, Context as _, Result};
+use editor_core::{
+    textobject::{textobject_word, TextObject},
+    Range, RopeSlice,
+};
 use event::{cancelable_future, register_hook, TaskHandle};
 use futures_util::future::BoxFuture;
 use language_config::LanguageServerFeature;
@@ -133,6 +137,15 @@ impl RenameSession {
     }
 }
 
+fn rename_prefill(text: RopeSlice, primary: Range) -> String {
+    let word = if primary.is_empty() {
+        textobject_word(text, primary, TextObject::Inside, 1, false)
+    } else {
+        primary
+    };
+    word.fragment(text).into()
+}
+
 impl Editor {
     /// Prepare a symbol at an explicit document and view without borrowing the editor while waiting.
     pub fn prepare_rename(&mut self, document: DocumentId, view: ViewId) -> Result<RenameTask> {
@@ -168,19 +181,7 @@ impl Editor {
             .try_selection(view)
             .context("Rename view has no selection")?
             .clone();
-        let primary = selection.primary();
-        let word = if primary.len() > 1 {
-            primary
-        } else {
-            editor_core::textobject::textobject_word(
-                doc.text().slice(..),
-                primary,
-                editor_core::textobject::TextObject::Inside,
-                1,
-                false,
-            )
-        };
-        let fallback = word.fragment(doc.text().slice(..)).into();
+        let fallback = rename_prefill(doc.text().slice(..), selection.primary());
         let encoding = server.offset_encoding();
         let position = doc.position(view, encoding);
         let identifier = doc.identifier();
@@ -291,3 +292,6 @@ pub(crate) fn register_hooks(events: &event::EventHub) {
         Ok(())
     });
 }
+
+#[cfg(test)]
+mod edge_tests;

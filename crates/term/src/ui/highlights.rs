@@ -3,12 +3,9 @@
 
 use editor_config::{BlockCursorRendering, CursorConfig};
 use editor_core::highlight::Highlight;
-use editor_core::{
-    graphemes::{next_grapheme_boundary, prev_grapheme_boundary},
-    highlight::OverlayHighlights,
-};
+use editor_core::{graphemes::next_grapheme_boundary, highlight::OverlayHighlights};
 use language::syntax;
-use std::ops;
+use std::{collections::BTreeMap, ops};
 use theme::Theme;
 use view::document::PresentedDocument;
 use view::{document::Mode, graphics::CursorKind, View};
@@ -366,8 +363,14 @@ pub(super) fn native_cursor_color(theme: &Theme, mode: Mode) -> Option<theme::Co
         .filter(|color| matches!(color, theme::Color::Rgb(..)))
 }
 
-/// Get highlight spans for selections in a document view.
-pub(crate) fn selection_highlights(
+/// Separate document spans from the marker for the synthetic EOF cell.
+pub(super) struct SelectionHighlights {
+    pub overlays: [OverlayHighlights; 2],
+    pub eof_cursor: Option<Highlight>,
+}
+
+/// Highlight half-open selections and mark cursor heads not drawn by the terminal.
+pub(super) fn selection_highlights(
     mode: Mode,
     doc: PresentedDocument<'_>,
     view: &View,
@@ -375,13 +378,12 @@ pub(crate) fn selection_highlights(
     cursor_config: &CursorConfig,
     is_terminal_focused: bool,
     is_cursor_owner: bool,
-) -> OverlayHighlights {
+) -> SelectionHighlights {
     let text = doc.text().slice(..);
     let selection = doc.selection(view.id);
     let primary_idx = selection.primary_index();
 
     let cursorkind = mode.cursor_shape(&cursor_config.shape);
-    let cursor_is_block = cursorkind == CursorKind::Block || !is_cursor_owner;
     let draw_primary = primary_native_cursor_kind(
         cursorkind,
         cursor_config.block_rendering,
@@ -409,62 +411,48 @@ pub(crate) fn selection_highlights(
 
     let primary_cursor_scope = primary_cursor_highlight(theme, mode).unwrap_or(selection_scope);
 
-    let mut spans = Vec::new();
+    let mut selections = Vec::new();
+    let mut cursors = BTreeMap::new();
     for (i, range) in selection.iter().enumerate() {
-        let selection_is_primary = i == primary_idx;
-        let (cursor_scope, selection_scope) = if selection_is_primary {
-            (primary_cursor_scope, primary_selection_scope)
-        } else {
-            (cursor_scope, selection_scope)
-        };
-
-        // Special-case: cursor at end of the rope.
-        if range.head == range.anchor && range.head == text.len_chars() {
-            if !selection_is_primary || draw_primary {
-                // Inactive editor cursors remain visible as software blocks
-                // while a prompt or picker owns the terminal cursor.
-                spans.push((cursor_scope, range.head..range.head + 1));
-            }
+        let primary = i == primary_idx;
+        if !range.is_empty() {
+            let scope = if primary {
+                primary_selection_scope
+            } else {
+                selection_scope
+            };
+            selections.push((scope, range.from()..range.to()));
+        }
+        if primary && !draw_primary {
             continue;
         }
 
-        let range = range.min_width_1(text);
-        if range.head > range.anchor {
-            // Standard case.
-            let cursor_start = prev_grapheme_boundary(text, range.head);
-            // non block cursors look like they exclude the cursor
-            let selection_end = if selection_is_primary && !cursor_is_block && mode != Mode::Insert
-            {
-                range.head
-            } else {
-                cursor_start
-            };
-            spans.push((selection_scope, range.anchor..selection_end));
-            // Secondary cursors and inactive editor markers are software blocks.
-            if !selection_is_primary || draw_primary {
-                spans.push((cursor_scope, cursor_start..range.head));
-            }
+        // Adjacent selections can share a head. The primary marker wins.
+        if primary {
+            cursors.insert(range.head, primary_cursor_scope);
         } else {
-            // Reverse case.
-            let cursor_end = next_grapheme_boundary(text, range.head);
-            // Secondary cursors and inactive editor markers are software blocks.
-            if !selection_is_primary || draw_primary {
-                spans.push((cursor_scope, range.head..cursor_end));
-            }
-            // non block cursors look like they exclude the cursor
-            let selection_start = if selection_is_primary
-                && !cursor_is_block
-                && !(mode == Mode::Insert && cursor_end == range.anchor)
-            {
-                range.head
-            } else {
-                cursor_end
-            };
-            spans.push((selection_scope, selection_start..range.anchor));
+            cursors.entry(range.head).or_insert(cursor_scope);
         }
     }
+    let eof_cursor = cursors.remove(&text.len_chars());
+    let cursors = cursors
+        .into_iter()
+        .map(|(head, scope)| (scope, head..next_grapheme_boundary(text, head)))
+        .collect();
 
-    OverlayHighlights::Heterogenous { highlights: spans }
+    // Cursor styles can overlap selected text. Keep them in separate layers
+    // so each heterogeneous overlay still contains only disjoint spans.
+    SelectionHighlights {
+        overlays: [
+            OverlayHighlights::Heterogenous {
+                highlights: selections,
+            },
+            OverlayHighlights::Heterogenous {
+                highlights: cursors,
+            },
+        ],
+        eof_cursor,
+    }
 }
 
 /// Render brace match, etc (meant for the focused view only)
@@ -477,9 +465,12 @@ pub(crate) fn matching_bracket_highlight(
     let syntax = doc.syntax()?;
     let highlight = theme.find_highlight_exact("ui.cursor.match")?;
     let text = doc.text().slice(..);
-    let pos = doc.selection(view.id).primary().cursor(text);
-    let pos = language::match_brackets::find_matching_bracket(syntax, text, pos)?;
-    Some(OverlayHighlights::single(highlight, pos..pos + 1))
+    let pos = doc.selection(view.id).primary().head;
+    let pos = language::match_brackets::find_matching_bracket_at_edge(Some(syntax), text, pos)?;
+    Some(OverlayHighlights::single(
+        highlight,
+        pos..next_grapheme_boundary(text, pos),
+    ))
 }
 
 pub(crate) fn tabstop_highlights(
@@ -508,14 +499,10 @@ pub(super) fn primary_native_cursor_kind(
     terminal_focused: bool,
     is_owner: bool,
 ) -> Option<CursorKind> {
-    if !is_owner {
-        return None;
-    }
-    if kind == CursorKind::Block && block_rendering == BlockCursorRendering::Software {
-        // Preserve the terminal's unfocused cursor appearance for software blocks.
-        return (!terminal_focused).then_some(CursorKind::Underline);
-    }
-    Some(kind)
+    (is_owner
+        && terminal_focused
+        && !(kind == CursorKind::Block && block_rendering == BlockCursorRendering::Software))
+        .then_some(kind)
 }
 
 /// Resolve syntax and overlay events into contiguous UTF-8 byte ranges.
@@ -680,7 +667,7 @@ mod tests {
             );
             let spans: Vec<_> = styled_spans(
                 None,
-                [references, selection],
+                std::iter::once(references).chain(selection.overlays),
                 &theme,
                 base,
                 doc.text().len_chars(),
@@ -924,48 +911,18 @@ mod tests {
     }
 
     #[test]
-    fn native_blocks_keep_their_shape_when_focus_changes() {
-        for focused in [false, true] {
-            assert_eq!(
-                primary_native_cursor_kind(Block, Native, focused, true),
-                Some(Block)
-            );
-            assert_eq!(
-                primary_native_cursor_kind(Block, Native, focused, false),
-                None
-            );
-        }
-    }
-
-    #[test]
-    fn software_blocks_preserve_the_existing_unfocused_cursor() {
-        assert_eq!(
-            primary_native_cursor_kind(Block, Software, true, true),
-            None
-        );
-        assert_eq!(
-            primary_native_cursor_kind(Block, Software, false, true),
-            Some(Underline)
-        );
-        assert_eq!(
-            primary_native_cursor_kind(Block, Software, false, false),
-            None
-        );
-    }
-
-    #[test]
-    fn non_block_cursors_only_use_the_terminal_while_they_own_it() {
-        for kind in [Bar, Underline] {
+    fn native_cursors_require_terminal_focus_and_ownership() {
+        for kind in [Block, Bar, Underline] {
             for rendering in [Software, Native] {
                 for focused in [false, true] {
-                    assert_eq!(
-                        primary_native_cursor_kind(kind, rendering, focused, true),
-                        Some(kind)
-                    );
-                    assert_eq!(
-                        primary_native_cursor_kind(kind, rendering, focused, false),
-                        None
-                    );
+                    for owner in [false, true] {
+                        let drawn_natively =
+                            focused && owner && !(kind == Block && rendering == Software);
+                        assert_eq!(
+                            primary_native_cursor_kind(kind, rendering, focused, owner),
+                            drawn_natively.then_some(kind),
+                        );
+                    }
                 }
             }
         }

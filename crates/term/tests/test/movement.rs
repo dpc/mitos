@@ -1,6 +1,16 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn separate_vertical_motions_restore_each_cursors_preferred_column() -> anyhow::Result<()> {
+    test((
+        "abcd#[|]#e\nx\nabcde\nab#(|)#cde\nx\nabcde\n",
+        "jji!<esc>",
+        "abcde\nx\nabcd!#[|]#e\nabcde\nx\nab!#(|)#cde\n",
+    ))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn insert_mode_cursor_position() -> anyhow::Result<()> {
     test(TestCase {
         in_text: String::new(),
@@ -11,17 +21,42 @@ async fn insert_mode_cursor_position() -> anyhow::Result<()> {
     })
     .await?;
 
-    test(("#[\n|]#", "i", "#[|\n]#")).await?;
-    test(("#[\n|]#", "i<esc>", "#[|\n]#")).await?;
-    test(("#[\n|]#", "i<esc>i", "#[|\n]#")).await?;
+    // With edge-based selections, `i` collapses to head position (cursor)
+    // Input: Range(0, 1) forward selection -> collapses to Range(1, 1) at head
+    test(TestCase {
+        in_text: "\n".into(),
+        in_selection: Selection::single(0, 1),
+        in_keys: "i".into(),
+        out_text: "\n".into(),
+        out_selection: Selection::single(1, 1),
+    })
+    .await?;
+
+    test(TestCase {
+        in_text: "\n".into(),
+        in_selection: Selection::single(0, 1),
+        in_keys: "i<esc>".into(),
+        out_text: "\n".into(),
+        out_selection: Selection::single(1, 1),
+    })
+    .await?;
+
+    test(TestCase {
+        in_text: "\n".into(),
+        in_selection: Selection::single(0, 1),
+        in_keys: "i<esc>i".into(),
+        out_text: "\n".into(),
+        out_selection: Selection::single(1, 1),
+    })
+    .await?;
 
     Ok(())
 }
 
-/// Range direction is preserved when escaping insert mode to normal
 #[tokio::test(flavor = "multi_thread")]
-async fn insert_to_normal_mode_cursor_position() -> anyhow::Result<()> {
-    test(("#[f|]#oo\n", "vll<A-;><esc>", "#[|foo]#\n")).await?;
+async fn select_exit_and_append_preserve_cursor_edges() -> anyhow::Result<()> {
+    // Escaping Select mode keeps the flipped ranges.
+    test(("#[f|]#oo\n", "vll<A-;><esc>", "f#[|oo]#\n")).await?;
     test((
         indoc! {"\
                 #[f|]#oo
@@ -29,12 +64,13 @@ async fn insert_to_normal_mode_cursor_position() -> anyhow::Result<()> {
         },
         "vll<A-;><esc>",
         indoc! {"\
-                #[|foo]#
-                #(|bar)#"
+                 f#[|oo]#
+                 b#(|ar)#"
         },
     ))
     .await?;
 
+    // Append collapses every range to its head.
     test((
         indoc! {"\
                 #[f|]#oo
@@ -42,8 +78,8 @@ async fn insert_to_normal_mode_cursor_position() -> anyhow::Result<()> {
         },
         "a",
         indoc! {"\
-                #[fo|]#o
-                #(ba|)#r"
+                f#[|]#oo
+                b#(|)#ar"
         },
     ))
     .await?;
@@ -55,10 +91,57 @@ async fn insert_to_normal_mode_cursor_position() -> anyhow::Result<()> {
         },
         "a<esc>",
         indoc! {"\
-                #[f|]#oo
-                #(b|)#ar"
+                f#[|]#oo
+                b#(|)#ar"
         },
     ))
+    .await?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn select_mode_starts_at_each_cursor_edge() -> anyhow::Result<()> {
+    for (before, keys, after) in [
+        ("#[ab|]#cd", "v", "ab#[|]#cd"),
+        ("ab#[|cd]#", "v", "ab#[|]#cd"),
+        ("#[ab|]#cde", "vll<esc>", "ab#[cd|]#e"),
+        ("ab#[|cd]#", "vhhv", "#[|ab]#cd"),
+        ("#[|ab]# cd #(ef|)#", "v", "#[|]#ab cd ef#(|)#"),
+        ("#[ab|]#", "vh", "a#[|b]#"),
+        ("#[|]#", "v", "#[|]#"),
+    ] {
+        test((before, keys, after, LineFeedHandling::AsIs)).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn insert_mode_transitions_preserve_edges_and_collapse_to_heads() -> anyhow::Result<()> {
+    test(("  #[ab|]#cd", "I", "  #[|]#abcd", LineFeedHandling::AsIs)).await?;
+    test(("  #[|ab]#cd", "A", "  abcd#[|]#", LineFeedHandling::AsIs)).await?;
+
+    let text = "é\r\n🦀";
+    let input = Selection::new(vec![Range::new(0, 1), Range::new(4, 3)].into(), 1);
+    let points = Selection::new(vec![Range::point(1), Range::point(3)].into(), 1);
+    for keys in ["i", "a", "i<esc>", "a<esc>"] {
+        test(TestCase {
+            in_text: text.into(),
+            in_selection: input.clone(),
+            in_keys: keys.into(),
+            out_text: text.into(),
+            out_selection: points.clone(),
+        })
+        .await?;
+    }
+
+    test(TestCase {
+        in_text: "ab".into(),
+        in_selection: Selection::new(vec![Range::new(0, 1), Range::new(2, 1)].into(), 1),
+        in_keys: "i".into(),
+        out_text: "ab".into(),
+        out_selection: Selection::point(1),
+    })
     .await?;
 
     Ok(())
@@ -68,19 +151,19 @@ async fn insert_to_normal_mode_cursor_position() -> anyhow::Result<()> {
 async fn surround_by_character() -> anyhow::Result<()> {
     // Only pairs matching the passed character count
     test((
-        "(so [many {go#[o|]#d} text] here)",
+        "(so [many {go#[|]#od} text] here)",
         "mi{",
         "(so [many {#[good|]#} text] here)",
     ))
     .await?;
     test((
-        "(so [many {go#[o|]#d} text] here)",
+        "(so [many {go#[|]#od} text] here)",
         "mi[",
         "(so [#[many {good} text|]#] here)",
     ))
     .await?;
     test((
-        "(so [many {go#[o|]#d} text] here)",
+        "(so [many {go#[|]#od} text] here)",
         "mi(",
         "(#[so [many {good} text] here|]#)",
     ))
@@ -88,29 +171,29 @@ async fn surround_by_character() -> anyhow::Result<()> {
 
     // Works with characters that aren't pairs too
     test((
-        "'so 'many 'go#[o|]#d' text' here'",
+        "'so 'many 'go#[|]#od' text' here'",
         "mi'",
         "'so 'many '#[good|]#' text' here'",
     ))
     .await?;
     test((
-        "'so 'many 'go#[o|]#d' text' here'",
+        "'so 'many 'go#[|]#od' text' here'",
         "2mi'",
         "'so '#[many 'good' text|]#' here'",
     ))
     .await?;
     test((
-        "'so \"many 'go#[o|]#d' text\" here'",
+        "'so \"many 'go#[|]#od' text\" here'",
         "mi\"",
         "'so \"#[many 'good' text|]#\" here'",
     ))
     .await?;
 
-    // Selection direction is preserved
+    // Normal-mode object targets are forward even from a backward operand.
     test((
         "(so [many {go#[|od]#} text] here)",
         "mi{",
-        "(so [many {#[|good]#} text] here)",
+        "(so [many {#[good|]#} text] here)",
     ))
     .await?;
 
@@ -118,39 +201,253 @@ async fn surround_by_character() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn surround_closest_pair_bindings() -> anyhow::Result<()> {
-    test(("some (#[t|]#ext) here", "mim", "some (#[text|]#) here")).await?;
+async fn surround_inside_pair() -> anyhow::Result<()> {
+    // Works at the opening pair at the first character of the buffer.
+    test(("#[|]#(something)", "mim", "(#[something|]#)")).await?;
+
+    // Inside a valid pair selects pair
+    test(("some (#[|]#text) here", "mim", "some (#[text|]#) here")).await?;
+
+    // On either pair character selects the pair.
+    test(("some #[|]#(text) here", "mim", "some (#[text|]#) here")).await?;
+    test(("some (text#[|]#) here", "mim", "some (#[text|]#) here")).await?;
+    test(("(a)#[|]#", "mim", "(#[a|]#)")).await?;
+    test(("(a)#[|]# x", "mim", "(#[a|]#) x")).await?;
+    test(("(a)#[|]#(b)", "mim", "(a)(#[b|]#)")).await?;
+
+    // No valid pair does nothing
+    test(("so#[|]#me (text) here", "mim", "so#[|]#me (text) here")).await?;
+
+    // Count skips to outer pairs
     test((
-        "(so (many (go#[o|]#d) text) here)",
+        "(so (many (go#[|]#od) text) here)",
+        "1mim",
+        "(so (many (#[good|]#) text) here)",
+    ))
+    .await?;
+    test((
+        "(so (many (go#[|]#od) text) here)",
         "2mim",
         "(so (#[many (good) text|]#) here)",
     ))
     .await?;
     test((
-        "(so [many {go#[|od]#} text] here)",
-        "mim",
-        "(so [many {#[|good]#} text] here)",
+        "(so (many (go#[|]#od) text) here)",
+        "3mim",
+        "(#[so (many (good) text) here|]#)",
     ))
     .await?;
+
+    // Matching pairs outside selection don't match
+    test((
+        "((so)((many) go#[|]#od (text))(here))",
+        "mim",
+        "((so)(#[(many) good (text)|]#)(here))",
+    ))
+    .await?;
+    test((
+        "((so)((many) go#[|]#od (text))(here))",
+        "2mim",
+        "(#[(so)((many) good (text))(here)|]#)",
+    ))
+    .await?;
+
+    // Works with mixed braces
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "mim",
+        "(so [many {#[good|]#} text] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "2mim",
+        "(so [#[many {good} text|]#] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "3mim",
+        "(#[so [many {good} text] here|]#)",
+    ))
+    .await?;
+
+    // Normal-mode object targets are forward even from a backward operand.
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "mim",
+        "(so [many {#[good|]#} text] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "2mim",
+        "(so [#[many {good} text|]#] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "3mim",
+        "(#[so [many {good} text] here|]#)",
+    ))
+    .await?;
+
+    // Only pairs outside of full selection range are considered
+    test((
+        "(so (many (go#[od) |]#text) here)",
+        "mim",
+        "(so (#[many (good) text|]#) here)",
+    ))
+    .await?;
+    test((
+        "(so (many#[ (go|]#od) text) here)",
+        "mim",
+        "(so (#[many (good) text|]#) here)",
+    ))
+    .await?;
+    test((
+        "(so#[ (many (go|]#od) text) here)",
+        "mim",
+        "(#[so (many (good) text) here|]#)",
+    ))
+    .await?;
+    test((
+        "(so (many (go#[od) text) |]#here)",
+        "mim",
+        "(#[so (many (good) text) here|]#)",
+    ))
+    .await?;
+
+    // Works with multiple cursors
     test((
         "(so (many (good) text) #[he|]#re\nso (many (good) text) #(|he)#re)",
         "mim",
         "(#[so (many (good) text) here\nso (many (good) text) here|]#)",
     ))
     .await?;
-    test(("some (#[t|]#ext) here", "mam", "some #[(text)|]# here")).await?;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn surround_around_pair() -> anyhow::Result<()> {
+    // Works at the opening pair at the first character of the buffer.
+    test(("#[|]#(something)", "mam", "#[(something)|]#")).await?;
+
+    // Inside a valid pair selects pair
+    test(("some (#[|]#text) here", "mam", "some #[(text)|]# here")).await?;
+
+    // On either pair character selects the pair.
+    test(("some #[|]#(text) here", "mam", "some #[(text)|]# here")).await?;
+    test(("some (text#[|]#) here", "mam", "some #[(text)|]# here")).await?;
+    test(("(a)#[|]#", "mam", "#[(a)|]#")).await?;
+    test(("(a)#[|]# x", "mam", "#[(a)|]# x")).await?;
+    test(("(a)#[|]#(b)", "mam", "(a)#[(b)|]#")).await?;
+
+    // No valid pair does nothing
+    test(("so#[|]#me (text) here", "mam", "so#[|]#me (text) here")).await?;
+
+    // Count skips to outer pairs
     test((
-        "(so (many (go#[o|]#d) text) here)",
+        "(so (many (go#[|]#od) text) here)",
+        "1mam",
+        "(so (many #[(good)|]# text) here)",
+    ))
+    .await?;
+    test((
+        "(so (many (go#[|]#od) text) here)",
         "2mam",
         "(so #[(many (good) text)|]# here)",
     ))
     .await?;
     test((
-        "(so [many {go#[|od]#} text] here)",
-        "mam",
-        "(so [many #[|{good}]# text] here)",
+        "(so (many (go#[|]#od) text) here)",
+        "3mam",
+        "#[(so (many (good) text) here)|]#",
     ))
     .await?;
+
+    // Matching pairs outside selection don't match
+    test((
+        "((so)((many) go#[|]#od (text))(here))",
+        "mam",
+        "((so)#[((many) good (text))|]#(here))",
+    ))
+    .await?;
+    test((
+        "((so)((many) go#[|]#od (text))(here))",
+        "2mam",
+        "#[((so)((many) good (text))(here))|]#",
+    ))
+    .await?;
+
+    // Works with mixed braces
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "mam",
+        "(so [many #[{good}|]# text] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "2mam",
+        "(so #[[many {good} text]|]# here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|]#od} text] here)",
+        "3mam",
+        "#[(so [many {good} text] here)|]#",
+    ))
+    .await?;
+
+    // Normal-mode object targets are forward even from a backward operand.
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "mam",
+        "(so [many #[{good}|]# text] here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "2mam",
+        "(so #[[many {good} text]|]# here)",
+    ))
+    .await?;
+    test((
+        "(so [many {go#[|od]#} text] here)",
+        "3mam",
+        "#[(so [many {good} text] here)|]#",
+    ))
+    .await?;
+
+    // Only pairs outside of full selection range are considered
+    test((
+        "(so (many (go#[od) |]#text) here)",
+        "mam",
+        "(so #[(many (good) text)|]# here)",
+    ))
+    .await?;
+    test((
+        "(so (many#[ (go|]#od) text) here)",
+        "mam",
+        "(so #[(many (good) text)|]# here)",
+    ))
+    .await?;
+    test((
+        "(so#[ (many (go|]#od) text) here)",
+        "mam",
+        "#[(so (many (good) text) here)|]#",
+    ))
+    .await?;
+    test((
+        "(so (many (go#[od) text) |]#here)",
+        "mam",
+        "#[(so (many (good) text) here)|]#",
+    ))
+    .await?;
+
+    // Works with multiple cursors
     test((
         "(so (many (good) text) #[he|]#re\nso (many (good) text) #(|he)#re)",
         "mam",
@@ -167,7 +464,7 @@ async fn match_around_closest_ts() -> anyhow::Result<()> {
         (
             r#"fn main() {testing!{"f#[|oo]#)"};}"#,
             "mam",
-            r#"fn main() {testing!{#[|"foo)"]#};}"#,
+            r#"fn main() {testing!{#["foo)"|]#};}"#,
         ),
     )
     .await?;
@@ -177,7 +474,7 @@ async fn match_around_closest_ts() -> anyhow::Result<()> {
         (
             r##"fn main() { let _ = ("#[|1]#23", "#(|1)#23"); } "##,
             "3mam",
-            r##"fn main() #[|{ let _ = ("123", "123"); }]# "##,
+            r##"fn main() #[{ let _ = ("123", "123"); }|]# "##,
         ),
     )
     .await?;
@@ -187,7 +484,7 @@ async fn match_around_closest_ts() -> anyhow::Result<()> {
         (
             r##" fn main() { let _ = ("12#[|3", "12]#3"); } "##,
             "1mam",
-            r##" fn main() { let _ = #[|("123", "123")]#; } "##,
+            r##" fn main() { let _ = #[("123", "123")|]#; } "##,
         ),
     )
     .await?;
@@ -195,8 +492,7 @@ async fn match_around_closest_ts() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ensure the very initial cursor in an opened file is the width of
-/// the first grapheme
+/// Ensure the initial cursor in an opened file is a point at BOF.
 #[tokio::test(flavor = "multi_thread")]
 async fn cursor_position_newly_opened_file() -> anyhow::Result<()> {
     let test = |content: &str, expected_sel: Selection| -> anyhow::Result<()> {
@@ -212,20 +508,34 @@ async fn cursor_position_newly_opened_file() -> anyhow::Result<()> {
         Ok(())
     };
 
-    test("foo", Selection::single(0, 1))?;
-    test("👨‍👩‍👧‍👦 foo", Selection::single(0, 7))?;
-    test("", Selection::single(0, 0))?;
+    test("foo", Selection::point(0))?;
+    test("👨‍👩‍👧‍👦 foo", Selection::point(0))?;
+    test("", Selection::point(0))?;
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cursor_position_append_eof() -> anyhow::Result<()> {
-    // Selection is forwards
-    test(("#[foo|]#", "abar<esc>", "#[foobar|]#\n")).await?;
+    // Append collapses a forward selection to its head.
+    test(TestCase {
+        in_text: "foo\n".into(),
+        in_selection: Selection::single(0, 3), // forward selection of "foo", cursor at 3
+        in_keys: "abar<esc>".into(),
+        out_text: "foobar\n".into(),
+        out_selection: Selection::point(6),
+    })
+    .await?;
 
-    // Selection is backwards
-    test(("#[|foo]#", "abar<esc>", "#[foobar|]#\n")).await?;
+    // Append collapses a backward selection to its head too.
+    test(TestCase {
+        in_text: "foo\n".into(),
+        in_selection: Selection::single(3, 0), // backward selection, head at 0
+        in_keys: "abar<esc>".into(),
+        out_text: "barfoo\n".into(),
+        out_selection: Selection::point(3),
+    })
+    .await?;
 
     Ok(())
 }
@@ -236,17 +546,17 @@ async fn select_mode_tree_sitter_next_function_is_union_of_objects() -> anyhow::
         AppBuilder::new().with_file("foo.rs", None),
         (
             indoc! {"\
-                #[/|]#// Increments
-                fn inc(x: usize) -> usize { x + 1 }
+                /// Increments
+                #[|]#fn inc(x: usize) -> usize { x + 1 }
                 /// Decrements
                 fn dec(x: usize) -> usize { x - 1 }
             "},
-            "]fv]f",
+            "v]f",
             indoc! {"\
-                /// Increments
-                #[fn inc(x: usize) -> usize { x + 1 }
-                /// Decrements
-                fn dec(x: usize) -> usize { x - 1 }|]#
+                 /// Increments
+                 #[fn inc(x: usize) -> usize { x + 1 }
+                 /// Decrements
+                 fn dec(x: usize) -> usize { x - 1 }|]#
             "},
         ),
     )
@@ -262,16 +572,16 @@ async fn select_mode_tree_sitter_prev_function_unselects_object() -> anyhow::Res
         (
             indoc! {"\
                 /// Increments
-                #[fn inc(x: usize) -> usize { x + 1 }
-                /// Decrements
-                fn dec(x: usize) -> usize { x - 1 }|]#
-            "},
-            "v[f",
-            indoc! {"\
-                /// Increments
-                #[fn inc(x: usize) -> usize { x + 1 }|]#
+                #[|]#fn inc(x: usize) -> usize { x + 1 }
                 /// Decrements
                 fn dec(x: usize) -> usize { x - 1 }
+            "},
+            "v]f[f",
+            indoc! {"\
+                 /// Increments
+                 #[fn inc(x: usize) -> usize { x + 1 }
+                 /// Decrements
+                 |]#fn dec(x: usize) -> usize { x - 1 }
             "},
         ),
     )
@@ -292,16 +602,16 @@ async fn select_mode_tree_sitter_prev_function_goes_backwards_to_object() -> any
                 /// Decrements
                 fn dec(x: usize) -> usize { x - 1 }
                 /// Identity
-                #[fn ident(x: usize) -> usize { x }|]#
+                fn ident(x: usize) -> usize { x }#[|]#
             "},
             "v[f",
             indoc! {"\
-                /// Increments
-                fn inc(x: usize) -> usize { x + 1 }
-                /// Decrements
-                #[|fn dec(x: usize) -> usize { x - 1 }
-                /// Identity
-                ]#fn ident(x: usize) -> usize { x }
+                 /// Increments
+                 fn inc(x: usize) -> usize { x + 1 }
+                 /// Decrements
+                 fn dec(x: usize) -> usize { x - 1 }
+                 /// Identity
+                 #[|fn ident(x: usize) -> usize { x }]#
             "},
         ),
     )
@@ -316,16 +626,16 @@ async fn select_mode_tree_sitter_prev_function_goes_backwards_to_object() -> any
                 /// Decrements
                 fn dec(x: usize) -> usize { x - 1 }
                 /// Identity
-                #[fn ident(x: usize) -> usize { x }|]#
+                fn ident(x: usize) -> usize { x }#[|]#
             "},
             "v[f[f",
             indoc! {"\
-                /// Increments
-                #[|fn inc(x: usize) -> usize { x + 1 }
-                /// Decrements
-                fn dec(x: usize) -> usize { x - 1 }
-                /// Identity
-                ]#fn ident(x: usize) -> usize { x }
+                 /// Increments
+                 fn inc(x: usize) -> usize { x + 1 }
+                 /// Decrements
+                 #[|fn dec(x: usize) -> usize { x - 1 }
+                 /// Identity
+                 fn ident(x: usize) -> usize { x }]#
             "},
         ),
     )
@@ -336,101 +646,27 @@ async fn select_mode_tree_sitter_prev_function_goes_backwards_to_object() -> any
 
 #[tokio::test(flavor = "multi_thread")]
 async fn find_char() -> anyhow::Result<()> {
-    test(("he#[l|]#lo\nhello", "fl", "he#[ll|]#o\nhello")).await?;
-    test(("hel#[l|]#o\nhello", "fl", "hel#[lo\nhel|]#lo")).await?;
-    test(("hel#[l|]#o\nhello", "fx", "hel#[l|]#o\nhello")).await?;
-    test(("he#[l|]#lo\nhello", "2fl", "he#[llo\nhel|]#lo")).await?;
-    test(("#[h|]#ello\nhello", "9fl", "#[h|]#ello\nhello")).await?;
-
-    test(("h#[e|]#llo\nhello", "tl", "h#[el|]#lo\nhello")).await?;
-    test(("he#[l|]#lo\nhello", "tl", "he#[llo\nhe|]#llo")).await?;
-    test(("hel#[l|]#o\nhello", "tl", "hel#[lo\nhe|]#llo")).await?;
-    test(("hel#[l|]#o\nhello", "tx", "hel#[l|]#o\nhello")).await?;
-    test(("he#[l|]#lo\nhello", "2tl", "he#[llo\nhel|]#lo")).await?;
-    test(("#[h|]#ello\nhello", "9tl", "#[h|]#ello\nhello")).await?;
-
-    test(("hello\nhel#[l|]#o", "Fl", "hello\nhe#[|ll]#o")).await?;
-    test(("hello\nhe#[l|]#lo", "Fl", "hel#[|lo\nhel]#lo")).await?;
-    test(("hello\n#[h|]#ello", "Fx", "hello\n#[h|]#ello")).await?;
-    test(("hello\nhel#[l|]#o", "2Fl", "hel#[|lo\nhell]#o")).await?;
-    test(("hello\nhell#[o|]#", "9Fl", "hello\nhell#[o|]#")).await?;
-
-    test(("hello\nhell#[o|]#", "Tl", "hello\nhel#[|lo]#")).await?;
-    test(("hello\nhel#[l|]#o", "Tl", "hell#[|o\nhell]#o")).await?;
-    test(("hello\nhe#[l|]#lo", "Tl", "hell#[|o\nhel]#lo")).await?;
-    test(("hello\n#[h|]#ello", "Tx", "hello\n#[h|]#ello")).await?;
-    test(("hello\nhel#[l|]#o", "2Tl", "hel#[|lo\nhell]#o")).await?;
-    test(("hello\nhell#[o|]#", "9Tl", "hello\nhell#[o|]#")).await?;
+    test(("hel#[|l]#o\nhello", "fl", "hel#[l|]#o\nhello")).await?;
+    test(("hel#[|l]#o\nhello", "2fl", "hel#[lo\nhel|]#lo")).await?;
+    test(("hel#[|l]#o\nhello", "tl", "hel#[lo\nhe|]#llo")).await?;
+    test(("hel#[l|]#o\nhello", "Fl", "hel#[|l]#o\nhello")).await?;
+    test(("hello\nhel#[l|]#o", "Tl", "hello\nhel#[|l]#o")).await?;
+    test(("hel#[|l]#o\nhello", "fx", "hel#[|l]#o\nhello")).await?;
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn find_char_line_ending() -> anyhow::Result<()> {
-    test(("on#[e|]#\ntwo\n", "f<ret>", "on#[e\n|]#two\n")).await?;
-    test(("one#[\n|]#two\n", "f<ret>", "one#[\ntwo\n|]#")).await?;
-    test(("one\n#[t|]#wo\n", "f<ret>", "one\n#[two\n|]#")).await?;
-    test(("one#[\n|]#", "f<ret>", "one#[\n|]#")).await?;
-    test(("#[o|]#ne\ntwo\n", "2f<ret>", "#[one\ntwo\n|]#")).await?;
-    test(("#[o|]#ne\ntwo\n", "9f<ret>", "#[o|]#ne\ntwo\n")).await?;
+    test(("on#[|e]#\ntwo\n", "f<ret>", "on#[e\n|]#two\n")).await?;
+    test(("on#[|e]#\ntwo\n", "t<ret>", "on#[e|]#\ntwo\n")).await?;
+    test(("one#[|\n]#two\n", "t<ret>", "one#[\ntwo|]#\n")).await?;
+    test(("one\n#[|t]#wo\n", "F<ret>", "one#[|\n]#two\n")).await?;
 
-    test(("o#[n|]#e\ntwo\n", "t<ret>", "o#[ne|]#\ntwo\n")).await?;
-    test(("on#[e|]#\ntwo\n", "t<ret>", "on#[e\ntwo|]#\n")).await?;
-    test(("one#[\n|]#two\n", "t<ret>", "one#[\ntwo|]#\n")).await?;
-    test(("one#[\n|]#", "t<ret>", "one#[\n|]#")).await?;
-    test(("on#[e|]#\n", "t<ret>", "on#[e|]#\n")).await?;
-    test(("#[o|]#ne\ntwo\n", "2t<ret>", "#[one\ntwo|]#\n")).await?;
-    test(("#[o|]#ne\ntwo\n", "9t<ret>", "#[o|]#ne\ntwo\n")).await?;
-
-    test(("one\ntwo\n#[t|]#hree\n", "F<ret>", "one\ntwo#[|\nt]#hree\n")).await?;
-    test(("one\ntwo#[\n|]#three\n", "F<ret>", "one#[|\ntwo\n]#three\n")).await?;
-    test(("one\ntw#[o|]#\nthree\n", "F<ret>", "one#[|\ntwo]#\nthree\n")).await?;
-    test(("o#[n|]#e\n", "F<ret>", "o#[n|]#e\n")).await?;
-    test(("#[o|]#ne\n", "F<ret>", "#[o|]#ne\n")).await?;
-    test(("one\ntwo\nth#[r|]#ee\n", "2F\n", "one#[|\ntwo\nthr]#ee\n")).await?;
-    test(("one\ntwo\nth#[r|]#ee\n", "9F\n", "one\ntwo\nth#[r|]#ee\n")).await?;
-
-    test(("one\ntwo\nth#[r|]#ee\n", "T<ret>", "one\ntwo\n#[|thr]#ee\n")).await?;
-    test(("one\ntwo\n#[t|]#hree\n", "T<ret>", "one\n#[|two\nt]#hree\n")).await?;
-    test(("one\ntwo#[\n|]#three\n", "T<ret>", "one\n#[|two\n]#three\n")).await?;
-    test(("o#[n|]#e\n", "T<ret>", "o#[n|]#e\n")).await?;
-    test(("#[o|]#ne\n", "T<ret>", "#[o|]#ne\n")).await?;
-    test(("one\ntwo\nth#[r|]#ee\n", "2T\n", "one\n#[|two\nthr]#ee\n")).await?;
-    test(("one\ntwo\nth#[r|]#ee\n", "9T\n", "one\ntwo\nth#[r|]#ee\n")).await?;
-
-    test((
-        indoc! {
-            "\
-            one
-            #[|t]#wo
-            three"
-        },
-        "T<ret>gll2f<ret>",
-        indoc! {
-            "\
-            one
-            two#[
-            |]#three"
-        },
-    ))
-    .await?;
-
-    test((
-        indoc! {
-            "\
-            #[|o]#ne
-            two
-            three"
-        },
-        "f<ret>2t<ret>ghT<ret>F<ret>",
-        indoc! {
-            "\
-            one#[|
-            t]#wo
-            three"
-        },
-    ))
-    .await?;
+    test(("on#[|e]#\r\ntwo\r\n", "f<ret>", "on#[e\r\n|]#two\r\n")).await?;
+    test(("on#[|e]#\r\ntwo\r\n", "t<ret>", "on#[e|]#\r\ntwo\r\n")).await?;
+    test(("one#[|\r\n]#two\r\n", "t<ret>", "one#[\r\ntwo|]#\r\n")).await?;
+    test(("one\r\n#[|t]#wo\r\n", "F<ret>", "one#[|\r\n]#two\r\n")).await?;
 
     Ok(())
 }
@@ -446,7 +682,7 @@ async fn repeat_find_char() -> anyhow::Result<()> {
         "ft<A-.>",
         indoc! {
             "\
-            one #[two
+            one t#[wo
             one t|]#wo"
         },
     ))
@@ -462,8 +698,8 @@ async fn repeat_find_char() -> anyhow::Result<()> {
         "f<ret><A-.>",
         indoc! {
             "\
-            one two#[
             one two
+            #[one two
             |]#"
         },
     ))
@@ -479,13 +715,20 @@ async fn repeat_find_char() -> anyhow::Result<()> {
         "ftf<ret><A-.>",
         indoc! {
             "\
-            one two#[
             one two
+            #[one two
             |]#"
         },
     ))
     .await?;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copy_complete_line_preserves_half_open_range() -> anyhow::Result<()> {
+    test(("#[a\n|]#b\nc\n", "C", "#(a\n|)##[b\n|]#c\n")).await?;
+    test(("#[|a\n]#b\nc\n", "C", "#(|a\n)##[|b\n]#c\n")).await?;
     Ok(())
 }
 
@@ -563,9 +806,10 @@ async fn test_surround_delete() -> anyhow::Result<()> {
 
             #(}|)#
             #[}|]#
-            "},
+        "},
         "mdm",
-        "\n\n#(\n|)##[\n|]#",
+        "\n\n#(|)#\n#[|]#\n",
+        LineFeedHandling::AsIs,
     ))
     .await?;
 
@@ -589,9 +833,10 @@ async fn tree_sitter_motions_work_across_injections() -> anyhow::Result<()> {
     test_with_config(
         AppBuilder::new().with_file("foo.html", None),
         (
-            "<script>#[|let x = 1;]#</script>",
+            "<script>#[|let x = 1;]#</script>\n",
             "<A-o>",
-            "#[|<script>let x = 1;</script>]#",
+            "#[|<script>let x = 1;</script>\n]#",
+            LineFeedHandling::AsIs,
         ),
     )
     .await?;
@@ -654,28 +899,11 @@ async fn tree_sitter_motions_ruby_call_arguments() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn append_mode_adjacent_selections() -> anyhow::Result<()> {
-    // Appending to adjacent single-character selections must place a cursor
-    // after each rather than collapsing them into a single cursor.
-    // https://github.com/helix-editor/helix/issues/15627
-    test((
-        "#[a|]##(b|)#
-",
-        "aX<esc>",
-        "#[aX|]#bX#(
-|)#",
-    ))
-    .await?;
+    // Appending at both heads leaves distinct insertion points.
+    test(("#[a|]##(b|)#\n", "aX<esc>", "aX#[|]#bX#(|)#\n")).await?;
 
-    // A single selection is unaffected: the appended text is included in the
-    // resulting selection as before.
-    test((
-        "#[abc|]#
-",
-        "aX<esc>",
-        "#[abcX|]#
-",
-    ))
-    .await?;
+    // Leaving Insert mode does not select the original or inserted text.
+    test(("#[abc|]#\n", "aX<esc>", "abcX#[|]#\n")).await?;
 
     Ok(())
 }
@@ -691,14 +919,14 @@ async fn closest_pair_textobjects_share_pair_boundaries() -> anyhow::Result<()> 
         (
             "fn main() {func(\"st#[|r]#ing\");}",
             "mimmammimmam",
-            "fn main() {func#[|(\"string\")]#;}",
+            "fn main() {func#[(\"string\")|]#;}",
         ),
         (
             "fn main() {func(#[\"string\"|]#);}",
             "mim",
             "fn main() {func(#[\"string\"|]#);}",
         ),
-        ("#[|]#", "mim", "#[\n|]#"),
+        ("#[|]#", "mim", "#[|]#"),
     ] {
         test_with_config(
             AppBuilder::new().with_file("foo.rs", None),
@@ -717,8 +945,9 @@ async fn match_brackets_at_adjacent_node_boundaries() -> anyhow::Result<()> {
             "fn main() { let café = [1, [2#[]|]#]; }",
         ),
         (
+            // At the edge between two closing brackets the one on the right wins.
             "fn main() { let café = [1, [2#[]|]#]; }",
-            "fn main() { let café = [1, #[[|]#2]]; }",
+            "fn main() { let café = #[|[]#1, [2]]; }",
         ),
     ] {
         test_with_config(

@@ -2,7 +2,7 @@
 
 use editor_core::{
     movement::Direction,
-    selection::{self, operations},
+    selection::{self, effective_char_selection, operations, restore_no_operand_ranges},
     Range, Selection,
 };
 
@@ -11,7 +11,14 @@ use crate::ui::{self, PromptEvent};
 
 pub(super) fn trim_selections(cx: &mut Context) {
     let (view, doc) = current!(cx.editor);
-    let selection = operations::trim(doc.text().slice(..), doc.selection(view.id));
+    let text = doc.text().slice(..);
+    let original = doc.selection(view.id);
+    let Some(operands) = effective_char_selection(text, original) else {
+        return;
+    };
+    let transformed = operations::trim(text, &operands);
+    let selection = restore_no_operand_ranges(text, original, transformed)
+        .unwrap_or_else(|| Selection::point(original.primary().head));
     doc.set_selection(view.id, selection);
 }
 
@@ -56,7 +63,12 @@ pub(super) fn select_regex(cx: &mut Context) {
                 return;
             }
             let text = doc.text().slice(..);
-            match selection::select_on_matches(text, doc.selection(view.id), &regex) {
+            let original = doc.selection(view.id);
+            let Some(operands) = effective_char_selection(text, original) else {
+                return;
+            };
+            let transformed = selection::select_on_matches(text, &operands, &regex);
+            match restore_no_operand_ranges(text, original, transformed) {
                 Some(selection) => {
                     doc.set_selection(view.id, selection);
                 }
@@ -83,8 +95,14 @@ pub(super) fn split_selection(cx: &mut Context) {
                 return;
             }
             let text = doc.text().slice(..);
-            let selection = selection::split_on_matches(text, doc.selection(view.id), &regex);
-            doc.set_selection(view.id, selection);
+            let original = doc.selection(view.id);
+            let Some(operands) = effective_char_selection(text, original) else {
+                return;
+            };
+            let transformed = Some(selection::split_on_matches(text, &operands, &regex));
+            if let Some(selection) = restore_no_operand_ranges(text, original, transformed) {
+                doc.set_selection(view.id, selection);
+            }
         },
     );
 }
@@ -92,8 +110,14 @@ pub(super) fn split_selection(cx: &mut Context) {
 pub(super) fn split_selection_on_newline(cx: &mut Context) {
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
-    let selection = selection::split_on_newline(text, doc.selection(view.id));
-    doc.set_selection(view.id, selection);
+    let original = doc.selection(view.id);
+    let Some(operands) = effective_char_selection(text, original) else {
+        return;
+    };
+    let transformed = Some(selection::split_on_newline(text, &operands));
+    if let Some(selection) = restore_no_operand_ranges(text, original, transformed) {
+        doc.set_selection(view.id, selection);
+    }
 }
 
 pub(super) fn merge_selections(cx: &mut Context) {
@@ -165,12 +189,10 @@ pub(super) fn shrink_to_line_bounds(cx: &mut Context) {
 
 pub(super) fn collapse_selection(cx: &mut Context) {
     let (view, doc) = current!(cx.editor);
-    let text = doc.text().slice(..);
-
-    let selection = doc.selection(view.id).clone().transform(|range| {
-        let pos = range.cursor(text);
-        Range::new(pos, pos)
-    });
+    let selection = doc
+        .selection(view.id)
+        .clone()
+        .transform(|range| Range::point(range.head));
     doc.set_selection(view.id, selection);
 }
 
@@ -226,7 +248,12 @@ fn keep_or_remove_selections_impl(cx: &mut Context, remove: bool) {
             }
             let text = doc.text().slice(..);
 
-            match selection::keep_or_remove_matches(text, doc.selection(view.id), &regex, remove) {
+            let original = doc.selection(view.id);
+            let Some(operands) = effective_char_selection(text, original) else {
+                return;
+            };
+            let transformed = selection::keep_or_remove_matches(text, &operands, &regex, remove);
+            match restore_no_operand_ranges(text, original, transformed) {
                 Some(selection) => {
                     doc.set_selection(view.id, selection);
                 }

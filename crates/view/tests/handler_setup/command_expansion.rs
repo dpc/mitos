@@ -6,6 +6,8 @@ use view::{current, expansion::Context};
 async fn expansions_use_captured_variables_and_register_values() -> anyhow::Result<()> {
     let mut fixture = Fixture::new("first\n")?;
     fixture.editor.registers.write('a', vec!["before".into()])?;
+    let (view, doc) = current!(fixture.editor);
+    doc.set_selection(view.id, editor_core::Selection::single(0, 1));
     let source = "%{selection}:%reg{a}";
     let context = Context::capture(&fixture.editor, source);
     fixture.editor.registers.write('a', vec!["after".into()])?;

@@ -10,7 +10,7 @@ use editor_core::{
     graphemes::{self, next_grapheme_boundary},
     line_ending::line_end_char_index,
     movement as core_movement,
-    movement::{Direction, Movement},
+    movement::{DestinationMotion, Direction, Movement, TargetSelection},
     Range, Selection, Tendril,
 };
 use std::{borrow::Cow, num::NonZeroUsize, path::Path};
@@ -65,16 +65,34 @@ pub(super) fn extend_to_file_start(cx: &mut Context) {
     goto_file_start_impl(cx, Movement::Extend);
 }
 
+fn motion_mode(mode: Mode, movement: Movement) -> Movement {
+    match mode {
+        Mode::Select => Movement::Extend,
+        Mode::Normal => movement,
+        Mode::Insert => Movement::Move,
+    }
+}
+
+fn file_motion_shape(mode: Mode) -> DestinationMotion {
+    if mode == Mode::Insert {
+        DestinationMotion::Relocation
+    } else {
+        DestinationMotion::LinearSelecting
+    }
+}
+
 fn goto_file_start_impl(cx: &mut Context, movement: Movement) {
     if cx.count.is_some() {
         goto_line_impl(cx, movement);
     } else {
+        let mode = cx.editor.mode();
+        let movement = motion_mode(mode, movement);
+        let shape = file_motion_shape(mode);
         let (view, doc) = current!(cx.editor);
-        let text = doc.text().slice(..);
         let selection = doc
             .selection(view.id)
             .clone()
-            .transform(|range| range.put_cursor(text, 0, movement == Movement::Extend));
+            .transform(|range| shape.apply(range, 0, movement));
         push_jump(view, doc);
         doc.set_selection(view.id, selection);
     }
@@ -89,13 +107,15 @@ pub(super) fn extend_to_file_end(cx: &mut Context) {
 }
 
 fn goto_file_end_impl(cx: &mut Context, movement: Movement) {
+    let mode = cx.editor.mode();
+    let movement = motion_mode(mode, movement);
+    let shape = file_motion_shape(mode);
     let (view, doc) = current!(cx.editor);
-    let text = doc.text().slice(..);
     let pos = doc.text().len_chars();
     let selection = doc
         .selection(view.id)
         .clone()
-        .transform(|range| range.put_cursor(text, pos, movement == Movement::Extend));
+        .transform(|range| shape.apply(range, pos, movement));
     push_jump(view, doc);
     doc.set_selection(view.id, selection);
 }
@@ -126,6 +146,7 @@ pub(super) fn goto_line_without_jumplist(
     movement: Movement,
 ) {
     if let Some(count) = count {
+        let movement = motion_mode(editor.mode(), movement);
         let (view, doc) = current!(editor);
         let text = doc.text().slice(..);
         let max_line = if text
@@ -146,7 +167,7 @@ pub(super) fn goto_line_without_jumplist(
         let selection = doc
             .selection(view.id)
             .clone()
-            .transform(|range| range.put_cursor(text, pos, movement == Movement::Extend));
+            .transform(|range| DestinationMotion::Relocation.apply(range, pos, movement));
 
         doc.set_selection(view.id, selection);
     }
@@ -161,6 +182,7 @@ pub(super) fn extend_to_last_line(cx: &mut Context) {
 }
 
 fn goto_last_line_impl(cx: &mut Context, movement: Movement) {
+    let movement = motion_mode(cx.editor.mode(), movement);
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
     let line_idx = if text
@@ -180,7 +202,7 @@ fn goto_last_line_impl(cx: &mut Context, movement: Movement) {
     let selection = doc
         .selection(view.id)
         .clone()
-        .transform(|range| range.put_cursor(text, pos, movement == Movement::Extend));
+        .transform(|range| DestinationMotion::Relocation.apply(range, pos, movement));
 
     push_jump(view, doc);
     doc.set_selection(view.id, selection);
@@ -196,6 +218,7 @@ pub(super) fn extend_to_column(cx: &mut Context) {
 
 fn goto_column_impl(cx: &mut Context, movement: Movement) {
     let count = cx.count();
+    let movement = motion_mode(cx.editor.mode(), movement);
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
     let selection = doc.selection(view.id).clone().transform(|range| {
@@ -203,7 +226,7 @@ fn goto_column_impl(cx: &mut Context, movement: Movement) {
         let line_start = text.line_to_char_idx(line);
         let line_end = line_end_char_index(&text, line);
         let pos = graphemes::nth_next_grapheme_boundary(text, line_start, count - 1).min(line_end);
-        range.put_cursor(text, pos, movement == Movement::Extend)
+        DestinationMotion::Relocation.apply(range, pos, movement)
     });
     push_jump(view, doc);
     doc.set_selection(view.id, selection);
@@ -244,11 +267,11 @@ fn navigate_edit_locations(cx: &mut Context, direction: Direction) {
 }
 
 fn jump_to_edit(view: &mut View, doc: &mut Document, mode: Mode, pos: usize) {
-    let text = doc.text().slice(..);
+    let movement = motion_mode(mode, Movement::Move);
     let selection = doc
         .selection(view.id)
         .clone()
-        .transform(|range| range.put_cursor(text, pos, mode == Mode::Select));
+        .transform(|range| DestinationMotion::Relocation.apply(range, pos, movement));
     push_jump(view, doc);
     doc.set_selection(view.id, selection);
 }
@@ -383,7 +406,7 @@ pub(super) fn extend_to_word(cx: &mut Context) {
     jump_to_word(cx, Movement::Extend)
 }
 
-fn jump_to_label(cx: &mut Context, labels: Vec<Range>, behaviour: Movement) {
+fn jump_to_label(cx: &mut Context, labels: Vec<(Range, Direction)>, behaviour: Movement) {
     let doc = doc!(cx.editor);
     let alphabet = &cx.editor.config().jump_label_alphabet;
     if labels.is_empty() {
@@ -400,7 +423,7 @@ fn jump_to_label(cx: &mut Context, labels: Vec<Range>, behaviour: Movement) {
     let mut overlays: Vec<_> = labels
         .iter()
         .enumerate()
-        .flat_map(|(i, range)| {
+        .flat_map(|(i, (range, _))| {
             [
                 Overlay::new(range.from(), alphabet_char(i / alphabet.len())),
                 Overlay::new(
@@ -445,27 +468,9 @@ fn jump_to_label(cx: &mut Context, labels: Vec<Range>, behaviour: Movement) {
             else {
                 return;
             };
-            if let Some(mut range) = labels.get(outer + inner).copied() {
-                range = if behaviour == Movement::Extend {
-                    let anchor = if range.anchor < range.head {
-                        let from = primary_selection.from();
-                        if range.anchor < from {
-                            range.anchor
-                        } else {
-                            from
-                        }
-                    } else {
-                        let to = primary_selection.to();
-                        if range.anchor > to {
-                            range.anchor
-                        } else {
-                            to
-                        }
-                    };
-                    Range::new(anchor, range.head)
-                } else {
-                    range.with_direction(Direction::Forward)
-                };
+            if let Some((target, direction)) = labels.get(outer + inner).copied() {
+                let range = TargetSelection::directional(target, direction)
+                    .apply(primary_selection, behaviour);
                 let doc = doc_mut!(cx.editor, &doc);
                 let view = view_mut!(cx.editor, view_id);
                 push_jump(view, doc);
@@ -476,6 +481,7 @@ fn jump_to_label(cx: &mut Context, labels: Vec<Range>, behaviour: Movement) {
 }
 
 fn jump_to_word(cx: &mut Context, behaviour: Movement) {
+    let behaviour = motion_mode(cx.editor.mode(), behaviour);
     // Calculate the jump candidates: ranges for any visible words with two or
     // more characters.
     let alphabet = &cx.editor.config().jump_label_alphabet;
@@ -537,7 +543,7 @@ fn jump_to_word(cx: &mut Context, behaviour: Movement) {
                 .chars_at_char(cursor_fwd.anchor)
                 .take_while(|&c| !char_is_word(c))
                 .count();
-            words.push(cursor_fwd);
+            words.push((cursor_fwd, Direction::Forward));
             if words.len() == jump_label_limit {
                 break 'outer;
             }
@@ -569,7 +575,7 @@ fn jump_to_word(cx: &mut Context, behaviour: Movement) {
                 .reversed()
                 .take_while(|&c| !char_is_word(c))
                 .count();
-            words.push(cursor_rev);
+            words.push((cursor_rev, Direction::Backward));
             if words.len() == jump_label_limit {
                 break 'outer;
             }

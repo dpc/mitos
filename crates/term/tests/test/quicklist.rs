@@ -115,10 +115,10 @@ async fn quicklist_picker_and_activation_handle_a_shortened_buffer() -> anyhow::
 #[tokio::test(flavor = "multi_thread")]
 async fn quicklist_activation_keeps_stale_columns_on_their_original_lines() -> anyhow::Result<()> {
     for (text, expected) in [
-        ("x\n", Selection::single(1, 2)),
+        ("x\n", Selection::point(1)),
         ("x", Selection::point(1)),
-        ("x\r\n", Selection::single(1, 3)),
-        ("x\nunchanged trailing text\n", Selection::single(1, 2)),
+        ("x\r\n", Selection::point(1)),
+        ("x\nunchanged trailing text\n", Selection::point(1)),
         ("", Selection::point(0)),
     ] {
         let mut f = Fixture::new(&[])?;
@@ -158,6 +158,8 @@ async fn quicklist_activation_keeps_stale_columns_on_their_original_lines() -> a
 async fn quicklist_add_saved_selections_as_separate_entries() -> anyhow::Result<()> {
     let mut f = Fixture::new(&["first.txt", "second.txt"])?;
     let id = f.app.editor.open(&f.paths[0], Action::Replace)?;
+    // Enter Select before constructing the ranges; entering it collapses to each head.
+    f.keys("v").await?;
     let view_id = f.app.editor.tree.focus();
     let ranges = [Range::new(1, 4), Range::new(10, 6)];
     let selection = Selection::new(ranges.into_iter().collect(), 1);
@@ -168,7 +170,7 @@ async fn quicklist_add_saved_selections_as_separate_entries() -> anyhow::Result<
         .set_selection(view_id, selection.clone());
     f.app.editor.quicklist.set_current(Some(0));
     let original = f.app.editor.quicklist.entries().to_vec();
-    f.keys("v<A-q>").await?;
+    f.keys("<A-q>").await?;
     assert_eq!(f.app.editor.quicklist.entries().len(), 4);
     assert_eq!(&f.app.editor.quicklist.entries()[..2], original.as_slice());
     assert_eq!(f.app.editor.quicklist.current(), Some(0));

@@ -1,9 +1,12 @@
 //! Text-object selection and its interactive prompts.
 
 use crate::commands::{context::Context, spelling::spelling_ranges, vcs::hunk_range};
-use editor_core::{textobject, Range, Selection, SmallVec};
+use editor_core::{
+    movement::{Direction, Movement, TargetSelection},
+    textobject, Range, Selection, SmallVec,
+};
 use stdx::rope::RopeExt as _;
-use view::{info::Info, Editor};
+use view::{document::Mode, info::Info, Editor};
 
 pub(super) fn select_textobject_around(cx: &mut Context) {
     select_textobject(cx, textobject::TextObject::Around);
@@ -173,6 +176,11 @@ fn select_textobject(cx: &mut Context, objtype: textobject::TextObject) {
         cx.editor.autoinfo = None;
         if let Some(ch) = event.char() {
             let textobject = move |editor: &mut Editor| {
+                let movement = if editor.mode() == Mode::Select {
+                    Movement::Extend
+                } else {
+                    Movement::Move
+                };
                 let (view, doc) = current!(editor);
                 let loader = doc.syntax_loader();
                 let text = doc.text().slice(..);
@@ -208,7 +216,7 @@ fn select_textobject(cx: &mut Context, objtype: textobject::TextObject) {
                 };
 
                 let selection = doc.selection(view.id).clone().transform(|range| {
-                    match ch {
+                    let target = match ch {
                         'w' => textobject::textobject_word(text, range, objtype, count, false),
                         'W' => textobject::textobject_word(text, range, objtype, count, true),
                         't' => textobject_treesitter("class", range),
@@ -249,6 +257,17 @@ fn select_textobject(cx: &mut Context, objtype: textobject::TextObject) {
                                 count,
                             )
                             .map_or(range, |found| found.with_direction(range.direction())),
+                    };
+                    if target == range {
+                        range
+                    } else {
+                        // Spelling objects preserve the direction of the input range.
+                        let direction = if ch == 's' {
+                            range.direction()
+                        } else {
+                            Direction::Forward
+                        };
+                        TargetSelection::directional(target, direction).apply(range, movement)
                     }
                 });
                 doc.set_selection(view.id, selection);

@@ -3,39 +3,33 @@ use crate::{
     editor::{tests::editor, Action},
     Document,
 };
-use editor_core::{LineEnding, Rope, Selection};
+use editor_core::{LineEnding, Rope, Selection, Transaction};
 
 #[tokio::test]
-async fn append_at_eof_restores_graphemes_and_keeps_typing_in_one_undo_group() {
-    for ending in [LineEnding::LF, LineEnding::Crlf] {
-        let (mut editor, _store) = editor("#[|👩‍💻]#");
-        let (view, doc) = current!(editor);
-        doc.line_ending = ending;
-        let original = doc.selection(view.id).clone();
-        editor.enter_append_mode().unwrap();
-        assert_eq!(editor.mode(), Mode::Insert);
-        let (view, doc) = current!(editor);
-        assert_eq!(
-            doc.selection(view.id)
-                .primary()
-                .cursor(doc.text().slice(..)),
-            3
-        );
-        editing::insert::insert_char(doc, view.id, '界', None).unwrap();
-        editor.enter_normal_mode();
-        let (view, doc) = current!(editor);
-        assert_eq!(doc.text(), format!("👩‍💻界{}", ending.as_str()).as_str());
-        assert_eq!(
-            doc.selection(view.id)
-                .primary()
-                .cursor(doc.text().slice(..)),
-            3
-        );
-        doc.commit_changes();
-        view.sync_changes(doc);
-        assert!(editing::undo(doc, view.id));
-        assert_eq!(doc.text(), "👩‍💻");
-        assert_eq!(doc.selection(view.id), &original);
+async fn insert_and_append_at_eof_keep_the_beam_and_share_undo_with_typing() {
+    for append in [false, true] {
+        for ending in [LineEnding::LF, LineEnding::Crlf] {
+            let (mut editor, _store) = editor("#[👩‍💻|]#");
+            current!(editor).1.line_ending = ending;
+            if append {
+                editor.enter_append_mode().unwrap();
+            } else {
+                editor.enter_insert_mode();
+            }
+            assert_eq!(editor.mode(), Mode::Insert);
+            let (view, doc) = current!(editor);
+            assert_eq!(doc.selection(view.id).primary(), Range::point(3));
+            editing::insert::insert_char(doc, view.id, '界', None).unwrap();
+            editor.enter_normal_mode();
+            let (view, doc) = current!(editor);
+            assert_eq!(doc.text(), "👩‍💻界");
+            assert_eq!(doc.selection(view.id).primary(), Range::point(4));
+            doc.commit_changes();
+            view.sync_changes(doc);
+            assert!(editing::undo(doc, view.id));
+            assert_eq!(doc.text(), "👩‍💻");
+            assert_eq!(doc.selection(view.id), &Selection::point(3));
+        }
     }
 }
 
@@ -66,7 +60,7 @@ async fn rejected_mode_entry_preserves_mode_selection_and_undo() {
 }
 
 #[tokio::test]
-async fn focus_and_buffer_changes_finish_append_on_the_origin_view() {
+async fn focus_and_buffer_changes_keep_the_insert_edge_on_the_origin_view() {
     let (mut editor, _store) = editor("#[é|]#界\n");
     let first = editor.tree.focus();
     let document = current_ref!(editor).1.id();
@@ -74,7 +68,7 @@ async fn focus_and_buffer_changes_finish_append_on_the_origin_view() {
     let second = editor.tree.focus();
     let second_selection = current_ref!(editor).1.selection(second).clone();
     editor.focus(first);
-    let original = current_ref!(editor).1.selection(first).clone();
+    let original = Selection::point(1);
     editor.enter_append_mode().unwrap();
     editor.focus(second);
     assert_eq!(editor.mode(), Mode::Normal);
@@ -95,7 +89,7 @@ async fn focus_and_buffer_changes_finish_append_on_the_origin_view() {
 }
 
 #[tokio::test]
-async fn closing_append_view_cannot_restore_another_views_cursor() {
+async fn closing_insert_view_preserves_another_views_cursor() {
     let (mut editor, _store) = editor("#[é|]#界\n");
     let first = editor.tree.focus();
     let doc_id = current_ref!(editor).1.id();
@@ -118,25 +112,15 @@ async fn closing_append_view_cannot_restore_another_views_cursor() {
 }
 
 #[tokio::test]
-async fn insert_entry_discards_append_restoration_and_select_entry_handles_eof() {
-    let (mut editor, _store) = editor("#[|é界]#\n");
-    editor.enter_append_mode().unwrap();
-    editor.enter_insert_mode();
-    let selection = current_ref!(editor)
-        .1
-        .selection(editor.tree.focus())
-        .clone();
-    editor.enter_normal_mode();
-    assert_eq!(
-        current_ref!(editor).1.selection(editor.tree.focus()),
-        &selection
-    );
-
-    let (view, doc) = current!(editor);
-    doc.set_selection(view.id, Selection::point(doc.text().len_chars()));
+async fn select_entry_keeps_the_beam_and_exit_preserves_selected_text() {
+    let (mut editor, _store) = editor("#[é界|]#");
     editor.enter_select_mode();
+    let (view, doc) = current!(editor);
+    assert_eq!(doc.selection(view.id).primary(), Range::point(2));
+    doc.set_selection(view.id, Selection::single(2, 0));
+    editor.enter_normal_mode();
     let (view, doc) = current_ref!(editor);
-    assert_eq!(doc.selection(view.id).primary(), Range::new(2, 3));
+    assert_eq!(doc.selection(view.id).primary(), Range::new(2, 0));
 }
 
 #[tokio::test]

@@ -147,11 +147,7 @@ impl Document {
         self.invalidate_conflicts(old_doc, changes);
         self.modified_since_accessed = true;
         if let Some(selection) = self.pending_navigation.take() {
-            self.pending_navigation = Some(
-                selection
-                    .map(changes)
-                    .ensure_invariants(self.buffer.text().slice(..)),
-            );
+            self.pending_navigation = Some(selection.map(changes, self.buffer.text().slice(..)));
         }
         self.map_presentation(change, selection, view_id);
         // start computing the diff in parallel

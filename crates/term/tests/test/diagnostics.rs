@@ -13,7 +13,7 @@ async fn overlay_diagnostics_preserve_severity_styles() -> anyhow::Result<()> {
     config.editor.diagnostics.inline.other_lines = DiagnosticFilter::Disable;
     let mut app = AppBuilder::new()
         .with_config(config)
-        .with_input_text("#[x|]#\n")
+        .with_input_text("#[|]#x\n")
         .build()?;
     app.editor.theme = Theme::from(toml::from_str::<toml::Value>(
         r#"
@@ -74,5 +74,11 @@ async fn overlay_diagnostics_preserve_severity_styles() -> anyhow::Result<()> {
             }
         }
     }
+    // The exclusive end of a diagnostic is not owned by it.
+    keys(&mut app, "l").await?;
+    let (view, doc) = current_ref!(app.editor);
+    let area = view.inner_area(doc);
+    let buffer = app.terminal_backend().buffer();
+    assert!((area.x..area.right()).all(|x| buffer[(x, area.y + 1)].symbol() == " "));
     Ok(())
 }

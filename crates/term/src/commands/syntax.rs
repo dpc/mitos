@@ -6,8 +6,8 @@ use crate::ui::{
     Picker, PickerColumn,
 };
 use editor_core::{
-    movement::{Direction, Movement},
-    Selection,
+    movement::{Direction, Movement, TargetSelection},
+    Range, Selection,
 };
 use std::{ops::ControlFlow, sync::Arc};
 use view::{
@@ -21,6 +21,14 @@ fn target_path(target: &Target) -> Option<PathOrId<'_>> {
     match target {
         Target::Uri(uri) => uri.as_path().map(PathOrId::Path),
         Target::Document(id) => Some(PathOrId::Id(*id)),
+    }
+}
+
+fn movement_from_mode(mode: Mode) -> Movement {
+    if mode == Mode::Select {
+        Movement::Extend
+    } else {
+        Movement::Move
     }
 }
 
@@ -48,10 +56,16 @@ pub fn syntax_symbol_picker(cx: &mut Context) {
         tags,
         (),
         move |cx, tag, action| {
+            let movement = movement_from_mode(cx.editor.mode());
             cx.editor.switch(doc_id, action);
             let view = view_mut!(cx.editor);
             let doc = doc_mut!(cx.editor, &doc_id);
-            doc.set_selection(view.id, Selection::single(tag.tag.start, tag.tag.end));
+            if tag.tag.start > tag.tag.end || tag.tag.end > doc.text().len_chars() {
+                return;
+            }
+            let range = TargetSelection::nondirectional(Range::new(tag.tag.start, tag.tag.end))
+                .apply(doc.selection(view.id).primary(), movement);
+            doc.set_selection(view.id, Selection::single(range.anchor, range.head));
             if action.align_view(view, doc.id()) {
                 align_view(doc, view, Align::Center)
             }
@@ -138,6 +152,7 @@ pub fn syntax_workspace_symbol_picker(cx: &mut Context) {
         [],
         state,
         move |cx, tag, action| {
+            let movement = movement_from_mode(cx.editor.mode());
             let doc_id = match &tag.target {
                 Target::Document(id) => *id,
                 Target::Uri(uri) => match cx.editor.open(uri.as_path().expect(""), action) {
@@ -152,11 +167,13 @@ pub fn syntax_workspace_symbol_picker(cx: &mut Context) {
             let doc = doc_mut!(cx.editor, &doc_id);
             let view = view_mut!(cx.editor);
             let len_chars = doc.text().len_chars();
-            if tag.tag.start >= len_chars || tag.tag.end > len_chars {
+            if tag.tag.start > tag.tag.end || tag.tag.end > len_chars {
                 cx.editor.set_error(|| "The location you jumped to does not exist anymore because the file has changed.");
                 return;
             }
-            doc.set_selection(view.id, Selection::single(tag.tag.start, tag.tag.end));
+            let range = TargetSelection::nondirectional(Range::new(tag.tag.start, tag.tag.end))
+                .apply(doc.selection(view.id).primary(), movement);
+            doc.set_selection(view.id, Selection::single(range.anchor, range.head));
             if action.align_view(view, doc.id()) {
                 align_view(doc, view, Align::Center)
             }
@@ -233,11 +250,7 @@ pub(super) fn select_all_children(cx: &mut Context) {
 }
 
 pub(super) fn match_brackets(cx: &mut Context) {
-    let movement = if cx.editor.mode() == Mode::Select {
-        Movement::Extend
-    } else {
-        Movement::Move
-    };
+    let movement = movement_from_mode(cx.editor.mode());
     let (view, doc) = current!(cx.editor);
     view::editing::syntax::match_brackets(doc, view.id, movement);
 }
@@ -246,11 +259,7 @@ fn goto_ts_object_impl(cx: &mut Context, object: &'static str, direction: Direct
     let count = cx.count();
     crate::smooth_scroll::animate(cx.editor, cx.jobs, |editor| {
         editor.apply_motion(move |editor: &mut Editor| {
-            let movement = if editor.mode() == Mode::Select {
-                Movement::Extend
-            } else {
-                Movement::Move
-            };
+            let movement = movement_from_mode(editor.mode());
             let (view, doc) = current!(editor);
             if !view::editing::syntax::goto_object(doc, view, object, direction, count, movement) {
                 editor.set_status("Syntax-tree is not available in current buffer");
@@ -326,6 +335,7 @@ pub(super) mod typed {
     use ::command_line::Args;
     use anyhow::bail;
     use arc_swap::access::DynAccess;
+    use editor_core::selection::byte_range_at_edge;
     use stdx::rope::RopeExt;
 
     #[cold]
@@ -363,7 +373,8 @@ pub(super) mod typed {
         let (view, doc) = current_ref!(cx.editor);
         let text = doc.text().slice(..);
         let cursor = doc.selection(view.id).primary().cursor(text);
-        let byte = text.char_to_byte_idx(cursor) as u32;
+        let span = byte_range_at_edge(text, cursor)
+            .map_err(|_| anyhow::anyhow!("Cursor is outside the document"))?;
         // Query the same range as the one used in syntax highlighting.
         let range = {
             // Calculate viewport byte ranges:
@@ -380,7 +391,10 @@ pub(super) mod typed {
 
         let loader = cx.editor.syn_loader.load();
         let mut highlights = Vec::new();
-        if let Some(syntax) = doc.syntax() {
+        if let Some(syntax) = doc.syntax()
+            && !span.is_empty()
+            && let Ok(byte) = u32::try_from(span.start)
+        {
             let mut highlighter = syntax.highlighter(text, &loader, range);
             while highlighter.next_event_offset() <= byte {
                 let (event, new_highlights) = highlighter.advance();
@@ -443,22 +457,25 @@ pub(super) mod typed {
         let loader: &language::syntax::Loader = &cx.editor.syn_loader.load();
         let text = doc.text().slice(..);
         let cursor = doc.selection(view.id).primary().cursor(text);
-        let byte = text.char_to_byte_idx(cursor) as u32;
-        let languages =
-            syntax
-                .layers_for_byte_range(byte, byte)
-                .fold(String::new(), |mut acc, layer| {
-                    if !acc.is_empty() {
-                        acc.push_str(", ");
-                    }
-                    acc.push_str(
-                        &loader
-                            .language(syntax.layer(layer).language)
-                            .config()
-                            .language_id,
-                    );
-                    acc
-                });
+        let span = byte_range_at_edge(text, cursor)
+            .map_err(|_| anyhow::anyhow!("Cursor is outside the document"))?;
+        let layers = if span.is_empty() {
+            // EOF is not owned by the last scalar's injected language.
+            vec![syntax.root_layer()]
+        } else {
+            syntax.layers_for_byte_span(span).collect()
+        };
+        let languages = layers
+            .into_iter()
+            .map(|layer| {
+                loader
+                    .language(syntax.layer(layer).language)
+                    .config()
+                    .language_id
+                    .as_str()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
 
         cx.jobs
             .sender()
@@ -483,10 +500,15 @@ pub(super) mod typed {
 
         if let Some(syntax) = doc.syntax() {
             let primary_selection = doc.selection(view.id).primary();
-            let text = doc.text();
-            let from = text.char_to_byte_idx(primary_selection.from()) as u32;
-            let to = text.char_to_byte_idx(primary_selection.to()) as u32;
-            if let Some(selected_node) = syntax.descendant_for_byte_range(from, to) {
+            let text = doc.text().slice(..);
+            let span = if primary_selection.is_empty() {
+                byte_range_at_edge(text, primary_selection.head)
+                    .map_err(|_| anyhow::anyhow!("Cursor is outside the document"))?
+            } else {
+                let (from, to) = primary_selection.into_byte_range(text);
+                from..to
+            };
+            if let Some(selected_node) = syntax.descendant_for_byte_span(span) {
                 let mut contents = String::from("```tsq\n");
                 language::syntax::pretty_print_tree(&mut contents, selected_node)?;
                 contents.push_str("\n```");

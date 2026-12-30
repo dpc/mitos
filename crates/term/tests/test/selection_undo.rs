@@ -13,7 +13,7 @@ async fn alt_u_and_alt_shift_u_step_through_selection_changes_with_counts() -> a
     test(("#[a|]#bc", "ll9<A-u>", "#[a|]#bc")).await?;
     test(("#[a|]#bc", "ll2<A-u>9<A-U>", "ab#[c|]#")).await?;
     // A new selection after undoing drops the undone ones.
-    test(("#[a|]#bcd", "lll2<A-u>h<A-U>", "#[a|]#bcd")).await?;
+    test(("#[a|]#bcd", "lll2<A-u>h<A-U>", "a#[|b]#cd")).await?;
     Ok(())
 }
 
@@ -39,7 +39,7 @@ async fn alt_u_restores_selections_replaced_by_a_mistyped_command() -> anyhow::R
 #[tokio::test(flavor = "multi_thread")]
 async fn edits_start_a_new_selection_history() -> anyhow::Result<()> {
     // After `d`, the selections before the edit are gone from the history.
-    test(("#[a|]#bcd", "lld<A-u>", "ab#[d|]#")).await?;
+    test(("#[a|]#bcd", "lld<A-u>", "ab#[|]#d")).await?;
     // Text undo restores the edit's selection, and the history starts from there.
     test(("#[a|]#bcd", "lldu<A-u>", "ab#[c|]#d")).await?;
     Ok(())
@@ -115,7 +115,7 @@ async fn empty_or_invalid_search_preserves_redo() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn confirmed_regex_selection_records_one_change() -> anyhow::Result<()> {
     test(("#[one|]# two one", "%sone<ret>2<A-u>", "#[one|]# two one")).await?;
-    test(("#[a|]#bc", "vl<A-u><A-U>", "#[ab|]#c")).await?;
+    test(("#[a|]#bc", "vl<A-u><A-U>", "a#[b|]#c")).await?;
     Ok(())
 }
 

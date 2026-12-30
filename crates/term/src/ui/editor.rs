@@ -27,7 +27,7 @@ use view::{
     document::Mode,
     features::completion::CompletionItem,
     graphics::{Modifier, Rect},
-    Editor,
+    Editor, ViewId,
 };
 
 use tui::{
@@ -84,10 +84,23 @@ fn finish_input(editor: &mut Editor) {
     }
 }
 
+/// Active left-button selection gesture in a document pane.
+struct MouseSelection {
+    /// Pane that received the press.
+    view: ViewId,
+    /// Text snapshot that owns the press edge. Discard stale drag events after edits.
+    snapshot: (view::DocumentId, i32),
+    /// Document edge under the press, retained across repeated drag events.
+    press_edge: usize,
+    /// Whether the pointer moved to a different edge during the gesture.
+    dragged: bool,
+}
+
 pub struct EditorView {
     pub(super) sidebar: Option<super::sidebar::Sidebar>,
     sidebar_area: Option<Rect>,
     resizing: Option<resize::Resize>,
+    mouse_selection: Option<MouseSelection>,
     pub keymaps: Keymaps,
     pending_auto_info_since: Option<Instant>,
     on_next_key: Option<OnKeyCallback>,
@@ -105,6 +118,7 @@ impl EditorView {
             sidebar: None,
             sidebar_area: None,
             resizing: None,
+            mouse_selection: None,
             keymaps,
             pending_auto_info_since: None,
             on_next_key: None,
@@ -466,12 +480,13 @@ impl EditorView {
 
         match kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.mouse_selection = None;
                 let editor = &mut cxt.editor;
 
                 if let Some((pos, view_id)) = pos_and_view(editor, row, column, true) {
+                    let prev_view_id = view!(editor).id;
                     editor.focus(view_id);
 
-                    let prev_view_id = view!(editor).id;
                     let mode = editor.mode();
                     let doc = doc_mut!(editor, &view!(editor, view_id).document_id());
 
@@ -479,17 +494,18 @@ impl EditorView {
                         let selection = doc.selection(view_id).clone();
                         doc.set_selection(view_id, selection.push(Range::point(pos)));
                     } else if mode == Mode::Select {
-                        // Discards non-primary selections for consistent UX with normal mode
-                        let primary = doc.selection(view_id).primary().put_cursor(
-                            doc.text().slice(..),
-                            pos,
-                            true,
-                        );
-                        cxt.interaction.mouse_down_range = Some(primary);
-                        doc.set_selection(view_id, Selection::single(primary.anchor, primary.head));
+                        let mut selection = doc.selection(view_id).clone();
+                        *selection.primary_mut() = Range::new(selection.primary().anchor, pos);
+                        doc.set_selection(view_id, selection);
                     } else {
                         doc.set_selection(view_id, Selection::point(pos));
                     }
+                    self.mouse_selection = Some(MouseSelection {
+                        view: view_id,
+                        snapshot: (doc.id(), doc.version()),
+                        press_edge: pos,
+                        dragged: false,
+                    });
 
                     if view_id != prev_view_id {
                         self.clear_completion(editor);
@@ -524,14 +540,21 @@ impl EditorView {
             MouseEventKind::Drag(MouseButton::Left) => {
                 let (view, doc) = current!(cxt.editor);
 
-                let pos = match view.pos_at_screen_coords(doc, row, column, true) {
-                    Some(pos) => pos,
-                    None => return EventResult::Ignored(None),
+                let Some(gesture) = self.mouse_selection.as_mut().filter(|gesture| {
+                    gesture.view == view.id && gesture.snapshot == (doc.id(), doc.version())
+                }) else {
+                    return EventResult::Ignored(None);
+                };
+                let Some(pos) = view.pos_at_screen_coords(doc, row, column, true) else {
+                    return EventResult::Ignored(None);
                 };
 
+                if !gesture.dragged && gesture.press_edge == pos {
+                    return EventResult::Consumed(None);
+                }
+                gesture.dragged = true;
                 let mut selection = doc.selection(view.id).clone();
-                let primary = selection.primary_mut();
-                *primary = primary.put_cursor(doc.text().slice(..), pos, true);
+                *selection.primary_mut() = Range::new(gesture.press_edge, pos);
                 doc.set_selection(view.id, selection);
                 let view_id = view.id;
                 cxt.editor.ensure_cursor_in_view(view_id);
@@ -565,24 +588,15 @@ impl EditorView {
             }
 
             MouseEventKind::Up(MouseButton::Left) => {
-                if !config.mouse.middle_click_paste {
-                    return EventResult::Ignored(None);
-                }
-
+                let gesture = self.mouse_selection.take();
                 let (view, doc) = current!(cxt.editor);
-
-                let should_yank = match cxt.interaction.mouse_down_range.take() {
-                    Some(down_range) => doc.selection(view.id).primary() != down_range,
-                    None => {
-                        // This should not happen under normal cases. We fall back to the original
-                        // behavior of yanking on non-single-char selections.
-                        doc.selection(view.id)
-                            .primary()
-                            .slice(doc.text().slice(..))
-                            .len_chars()
-                            > 1
-                    }
-                };
+                let should_yank = config.mouse.middle_click_paste
+                    && gesture.is_some_and(|gesture| {
+                        gesture.dragged
+                            && gesture.view == view.id
+                            && gesture.snapshot == (doc.id(), doc.version())
+                    })
+                    && !doc.selection(view.id).primary().is_empty();
 
                 if should_yank {
                     commands::yank_main_selection_to_register(
@@ -596,25 +610,27 @@ impl EditorView {
             }
 
             MouseEventKind::Up(MouseButton::Right) => {
+                if let Some((pos, view_id)) = pos_and_view(cxt.editor, row, column, true) {
+                    cxt.editor.focus(view_id);
+                    doc_mut!(cxt.editor).set_selection(view_id, Selection::point(pos));
+                    cxt.editor.ensure_cursor_in_view(view_id);
+                    return EventResult::Consumed(None);
+                }
+
                 if let Some((pos, view_id)) = gutter_coords_and_view(cxt.editor, row, column) {
                     cxt.editor.focus(view_id);
+                    let (view, doc) = current!(cxt.editor);
 
-                    if let Some((pos, _)) = pos_and_view(cxt.editor, row, column, true) {
-                        doc_mut!(cxt.editor).set_selection(view_id, Selection::point(pos));
-                    } else {
-                        let (view, doc) = current!(cxt.editor);
-
-                        if let Some(pos) = view.pos_at_visual_coords(doc, pos.row as u16, 0, true) {
-                            doc.set_selection(view_id, Selection::point(pos));
-                            match modifiers {
-                                KeyModifiers::ALT => {
-                                    commands::MappableCommand::debug_edit_breakpoint_log_message
-                                        .execute(cxt)
-                                }
-                                _ => commands::MappableCommand::debug_edit_breakpoint_condition
-                                    .execute(cxt),
-                            };
-                        }
+                    if let Some(pos) = view.pos_at_visual_coords(doc, pos.row as u16, 0, true) {
+                        doc.set_selection(view_id, Selection::point(pos));
+                        match modifiers {
+                            KeyModifiers::ALT => {
+                                commands::MappableCommand::debug_edit_breakpoint_log_message
+                                    .execute(cxt)
+                            }
+                            _ => commands::MappableCommand::debug_edit_breakpoint_condition
+                                .execute(cxt),
+                        };
                     }
 
                     cxt.editor.ensure_cursor_in_view(view_id);
@@ -647,7 +663,7 @@ impl EditorView {
                     commands::paste(
                         cxt.editor,
                         config.mouse.yank_register,
-                        editor_core::transform::PastePosition::Before,
+                        editor_core::transform::PastePosition::Cursor,
                         cxt.count(),
                     );
 
@@ -691,6 +707,15 @@ impl Component for EditorView {
         event: &Event,
         context: &mut crate::compositor::Context,
     ) -> EventResult {
+        if matches!(
+            event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                ..
+            })
+        ) {
+            self.mouse_selection = None;
+        }
         if self.handle_resize_event(event, context) {
             return EventResult::Consumed(None);
         }
@@ -870,6 +895,7 @@ impl Component for EditorView {
             Event::FocusLost => {
                 view::features::auto_save::focus_lost(context.editor);
                 self.terminal_focused = false;
+                self.mouse_selection = None;
                 EventResult::Consumed(None)
             }
         }

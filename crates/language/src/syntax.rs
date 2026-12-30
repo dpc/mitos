@@ -108,7 +108,9 @@ impl LanguageData {
     fn load_syntax_config(&self, loader: &Loader) -> Result<Option<SyntaxConfig>> {
         let name = &self.config.language_id;
         let Some(grammar) = self.grammar(loader)? else {
-            log::info!("Skipping syntax config for '{name}' because the parser's shared library does not exist");
+            log::info!(
+                "Skipping syntax config for '{name}' because the parser's shared library does not exist"
+            );
             return Ok(None);
         };
         queries::compile_syntax_config(
@@ -618,6 +620,42 @@ impl CommentPrefixes {
     }
 }
 
+/// A named descendant paired with the semantics of its parse-tree root.
+pub(crate) struct DescendantInLayer<'tree> {
+    /// The smallest usable descendant that does not represent a synthetic root.
+    node: Node<'tree>,
+    /// Whether parent traversal may select the parse-tree root.
+    root_kind: TreeRootKind,
+}
+
+/// Distinguishes the real document root from an injection tree's synthetic root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeRootKind {
+    /// The parse-tree root represents the full document and is a valid parent.
+    Document,
+    /// The parse-tree root may combine disjoint injected ranges and is not selectable.
+    SyntheticInjection,
+}
+
+impl<'tree> DescendantInLayer<'tree> {
+    /// Splits the descendant from its parent-traversal root invariant.
+    pub(crate) fn into_parts(self) -> (Node<'tree>, TreeRootKind) {
+        (self.node, self.root_kind)
+    }
+}
+
+fn checked_byte_span(span: std::ops::Range<usize>) -> Option<(u32, u32, u32)> {
+    let inclusive_end = span.end.checked_sub(1)?;
+    if inclusive_end < span.start {
+        return None;
+    }
+    Some((
+        u32::try_from(span.start).ok()?,
+        u32::try_from(span.end).ok()?,
+        u32::try_from(inclusive_end).ok()?,
+    ))
+}
+
 const PARSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl Syntax {
@@ -742,6 +780,16 @@ impl Syntax {
         self.inner.layer_for_byte_range(start, end)
     }
 
+    /// Returns the smallest syntax layer owning a nonempty half-open byte span.
+    ///
+    /// Tree-house layer lookups take an inclusive end byte, while Helix ranges
+    /// are half-open. Keep that conversion centralized so a span ending at an
+    /// injection boundary remains owned by its final byte.
+    pub fn layer_for_byte_span(&self, span: std::ops::Range<usize>) -> Option<Layer> {
+        let (start, _, inclusive_end) = checked_byte_span(span)?;
+        Some(self.layer_for_byte_range(start, inclusive_end))
+    }
+
     /// Returns an iterator of layers which **fully include** the byte range `start..=end`.
     ///
     /// The iterator is non-empty and the root is always the first element. Other layers are
@@ -753,6 +801,16 @@ impl Syntax {
         end: u32,
     ) -> impl Iterator<Item = Layer> + use<'_> {
         self.inner.layers_for_byte_range(start, end)
+    }
+
+    /// Returns all syntax layers owning a nonempty half-open byte span.
+    pub fn layers_for_byte_span(
+        &self,
+        span: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = Layer> + use<'_> {
+        checked_byte_span(span)
+            .into_iter()
+            .flat_map(|(start, _, inclusive_end)| self.layers_for_byte_range(start, inclusive_end))
     }
 
     pub fn root_language(&self) -> Language {
@@ -767,12 +825,89 @@ impl Syntax {
         self.inner.tree_for_byte_range(start, end)
     }
 
+    /// Returns the syntax tree owning a nonempty half-open byte span.
+    pub fn tree_for_byte_span(&self, span: std::ops::Range<usize>) -> Option<&Tree> {
+        let (start, _, inclusive_end) = checked_byte_span(span)?;
+        Some(self.tree_for_byte_range(start, inclusive_end))
+    }
+
     pub fn named_descendant_for_byte_range(&self, start: u32, end: u32) -> Option<Node<'_>> {
         self.inner.named_descendant_for_byte_range(start, end)
     }
 
     pub fn descendant_for_byte_range(&self, start: u32, end: u32) -> Option<Node<'_>> {
         self.inner.descendant_for_byte_range(start, end)
+    }
+
+    /// Returns the smallest named descendant covering a nonempty half-open byte span.
+    pub fn named_descendant_for_byte_span(&self, span: std::ops::Range<usize>) -> Option<Node<'_>> {
+        let (start, exclusive_end, inclusive_end) = checked_byte_span(span)?;
+        self.tree_for_byte_range(start, inclusive_end)
+            .root_node()
+            .named_descendant_for_byte_range(start, exclusive_end)
+    }
+
+    /// Returns a descendant and whether its tree root is the document root.
+    ///
+    /// Injection trees may combine disjoint ranges and use a synthetic byte-zero
+    /// root. Consumers climbing parents must stop before that synthetic root.
+    pub(crate) fn descendant_in_layer_for_byte_span(
+        &self,
+        span: std::ops::Range<usize>,
+    ) -> Option<DescendantInLayer<'_>> {
+        let (start, exclusive_end, inclusive_end) = checked_byte_span(span)?;
+        let effective_layer = self
+            .layers_for_byte_range(start, inclusive_end)
+            .filter(|&layer| self.layer(layer).tree().is_some())
+            .last()?;
+        let tree = self.layer(effective_layer).tree()?;
+        let mut node = tree
+            .root_node()
+            .named_descendant_for_byte_range(start, exclusive_end)?;
+        if effective_layer != self.root_layer() && node.parent().is_none() {
+            while let Some(child) = child_for_byte_range(&node, start..exclusive_end) {
+                node = child;
+            }
+            node.parent()?;
+        }
+        Some(DescendantInLayer {
+            node,
+            root_kind: if effective_layer == self.root_layer() {
+                TreeRootKind::Document
+            } else {
+                TreeRootKind::SyntheticInjection
+            },
+        })
+    }
+
+    /// Returns the smallest descendant covering a nonempty half-open byte span.
+    pub fn descendant_for_byte_span(&self, span: std::ops::Range<usize>) -> Option<Node<'_>> {
+        let (start, exclusive_end, inclusive_end) = checked_byte_span(span)?;
+        self.tree_for_byte_range(start, inclusive_end)
+            .root_node()
+            .descendant_for_byte_range(start, exclusive_end)
+    }
+
+    /// Resets the cursor to a descendant in the layer owning the half-open span.
+    pub(crate) fn reset_cursor_to_byte_span(
+        &self,
+        cursor: &mut TreeCursor<'_>,
+        span: ops::Range<usize>,
+    ) -> Option<()> {
+        let (start, exclusive_end, inclusive_end) = checked_byte_span(span)?;
+        cursor.reset_to_byte_range(start, inclusive_end);
+        // Tree-house uses one end offset for both the inclusive layer lookup
+        // and the exclusive node containment check. Reject a child that only
+        // covers through the penultimate byte, without losing injection ownership.
+        loop {
+            let node = cursor.node();
+            if node.start_byte() <= start && exclusive_end <= node.end_byte() {
+                return Some(());
+            }
+            if !cursor.goto_parent() {
+                return None;
+            }
+        }
     }
 
     pub fn walk(&self) -> TreeCursor<'_> {
@@ -1259,6 +1394,29 @@ impl TextObjectQuery {
         });
         Some(capture_node)
     }
+
+    /// Reports whether the named capture covers this byte, or `None` if there is no such capture.
+    pub fn capture_covers(
+        &self,
+        capture_name: &str,
+        node: &Node,
+        slice: RopeSlice,
+        byte_pos: u32,
+    ) -> Option<bool> {
+        let capture = self.query.get_capture(capture_name)?;
+        let end = byte_pos.checked_add(1)?;
+        let mut cursor = InactiveQueryCursor::new(byte_pos..end, TREE_SITTER_MATCH_LIMIT)
+            .execute_query(&self.query, node, RopeInput::new(slice));
+        while let Some(mat) = cursor.next_match() {
+            if mat
+                .nodes_for_capture(capture)
+                .any(|node| node.byte_range().contains(&byte_pos))
+            {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
 }
 
 #[derive(Debug)]
@@ -1537,6 +1695,110 @@ mod test {
         // The query used in this test case only captures the first line_comment node.
         // Determine if this behavior is intentional in tree-sitter.
         // test("multiple_nodes_grouped", 1..37);
+    }
+
+    #[test]
+    fn half_open_byte_spans_keep_the_final_injected_scalar_owned() {
+        let source = Rope::from("<script>é</script>");
+        let language = LOADER.language_for_name("html").unwrap();
+        let syntax = Syntax::new(source.slice(..), language, &LOADER).unwrap();
+        let start = source.to_string().find('é').unwrap();
+        let span = start..start + 'é'.len_utf8();
+
+        let layer = syntax.layer_for_byte_span(span.clone()).unwrap();
+        assert_eq!(
+            LOADER
+                .language(syntax.layer(layer).language)
+                .config()
+                .language_id,
+            "javascript"
+        );
+        let layers = syntax.layers_for_byte_span(span).collect::<Vec<_>>();
+        assert!(layers.contains(&layer));
+        assert_eq!(
+            syntax
+                .named_descendant_for_byte_span(start..start + 'é'.len_utf8())
+                .unwrap()
+                .kind(),
+            "identifier"
+        );
+        assert!(
+            syntax
+                .descendant_in_layer_for_byte_span(start..start + 'é'.len_utf8())
+                .unwrap()
+                .root_kind
+                != TreeRootKind::Document
+        );
+        assert!(
+            crate::indent::get_scopes(Some(&syntax), source.slice(..), 8).contains(&"identifier")
+        );
+        assert!(syntax
+            .layer_for_byte_span(source.len()..source.len())
+            .is_none());
+
+        let parent_source = Rope::from("<script>x</script><p>y</p>");
+        let parent_syntax = Syntax::new(parent_source.slice(..), language, &LOADER).unwrap();
+        let parent_pos = parent_source.to_string().find('y').unwrap();
+        assert!(
+            parent_syntax
+                .descendant_in_layer_for_byte_span(parent_pos..parent_pos + 1)
+                .unwrap()
+                .root_kind
+                == TreeRootKind::Document
+        );
+
+        let combined_source = Rope::from("/// one\n/// two");
+        let rust = LOADER.language_for_name("rust").unwrap();
+        let combined_syntax = Syntax::new(combined_source.slice(..), rust, &LOADER).unwrap();
+        for needle in ["one", "two"] {
+            let pos = combined_source.to_string().find(needle).unwrap();
+            assert!(combined_syntax
+                .descendant_in_layer_for_byte_span(pos..pos + 1)
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn checked_byte_spans_reject_unrepresentable_offsets() {
+        let max = u32::MAX as usize;
+        assert_eq!(
+            checked_byte_span(max - 1..max),
+            Some((u32::MAX - 1, u32::MAX, u32::MAX - 1))
+        );
+        assert_eq!(checked_byte_span(max..max + 1), None);
+        assert_eq!(checked_byte_span(1..1), None);
+    }
+
+    #[test]
+    fn descendant_root_kind_uses_effective_parsed_layer() {
+        let config = toml::from_str(
+            r#"
+            [[language]]
+            name = "html"
+            scope = "text.html.basic"
+            file-types = []
+
+            [[language]]
+            name = "javascript"
+            scope = "source.js"
+            injection-regex = "javascript"
+            grammar = "missing-stage-four-test-grammar"
+            file-types = []
+            "#,
+        )
+        .unwrap();
+        let loader = Loader::new(config, Resources::default()).unwrap();
+        let source = Rope::from("<script>x</script>");
+        let html = loader.language_for_name("html").unwrap();
+        let syntax = Syntax::new(source.slice(..), html, &loader).unwrap();
+        let pos = source.to_string().find('x').unwrap();
+        assert_eq!(
+            syntax
+                .descendant_in_layer_for_byte_span(pos..pos + 1)
+                .unwrap()
+                .root_kind,
+            TreeRootKind::Document
+        );
     }
 
     #[test]

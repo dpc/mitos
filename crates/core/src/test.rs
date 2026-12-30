@@ -96,7 +96,8 @@ pub fn print(s: &str) -> (String, Selection) {
             let next = iter.peek();
 
             // skip explicit line end inside selection
-            if (prev == Some(String::from("\r\n")) || prev == Some(String::from("\n")))
+            if start < left.chars().count()
+                && (prev == Some(String::from("\r\n")) || prev == Some(String::from("\n")))
                 && next.map(|n| String::from(*n)) == prev
             {
                 iter.next();
@@ -127,7 +128,8 @@ pub fn print(s: &str) -> (String, Selection) {
         None => panic!("missing primary `#[|]#` {:?}", s),
     };
 
-    let selection = Selection::new(ranges, primary);
+    let text = Rope::from(left.as_str());
+    let selection = Selection::try_new(ranges, primary, text.slice(..)).unwrap();
     (left, selection)
 }
 
@@ -249,8 +251,8 @@ mod test {
                 Selection::new(
                     SmallVec::from_slice(&[
                         Range::new(7, 5),
-                        Range::new(21, 19),
-                        Range::new(14, 12)
+                        Range::new(14, 12),
+                        Range::new(21, 19)
                     ]),
                     0
                 )

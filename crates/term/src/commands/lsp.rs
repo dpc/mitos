@@ -5,7 +5,10 @@ use crate::{
     job::Callback,
     ui::{self, overlay::overlaid, FileLocation, Picker, Popup, PromptEvent},
 };
-use editor_core::Selection;
+use editor_core::{
+    movement::{Movement, TargetSelection},
+    Selection,
+};
 use futures_util::FutureExt;
 use language_config::LanguageServerFeature;
 use lsp_client::{lsp, util::lsp_range_to_range, OffsetEncoding};
@@ -21,6 +24,7 @@ use tui::{
 use view::{
     action::Action as CodeActionItem,
     align_view,
+    document::Mode,
     editor::Action,
     features::code_lenses::{self, LensAction},
     features::navigation::{self, Location, NavigationKind},
@@ -254,6 +258,11 @@ pub(super) fn jump_to_position(
     action: Action,
 ) {
     let padding = editor.config().scroll.padding;
+    let movement = if editor.mode() == Mode::Select {
+        Movement::Extend
+    } else {
+        Movement::Move
+    };
     let doc = match editor.open(path, action) {
         Ok(id) => doc_mut!(editor, &id),
         Err(err) => {
@@ -270,9 +279,9 @@ pub(super) fn jump_to_position(
         log::warn!("lsp position out of bounds - {:?}", range);
         return;
     };
-    // we flip the range so that the cursor sits on the start of the symbol
-    // (for example start of the function).
-    doc.set_selection(view.id, Selection::single(new_range.head, new_range.anchor));
+    let target = TargetSelection::nondirectional(new_range.grapheme_aligned(doc.text().slice(..)));
+    let range = target.apply(doc.selection(view.id).primary(), movement);
+    doc.set_selection(view.id, Selection::from(range));
     if action.align_view(view, doc.id()) {
         align_view(doc, view, Align::Center);
     }
@@ -304,12 +313,33 @@ mod jump_visibility_tests {
         );
         let (view, doc) = current_ref!(&app.editor);
         assert_eq!(doc.view_offset(view.id).horizontal_offset, 0);
-        assert_eq!(
-            doc.selection(view.id)
-                .primary()
-                .cursor(doc.text().slice(..)),
-            0
+        assert_eq!(doc.selection(view.id), &Selection::single(3, 0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lsp_jump_extends_from_the_anchor_to_the_aligned_target_start() -> anyhow::Result<()> {
+        let mut app = crate::ui::picker::test::application(false)?;
+        let directory = tempfile::tempdir()?;
+        let file = directory.path().join("target.txt");
+        std::fs::write(&file, "a\u{301}bc")?;
+        app.editor.open(&file, Action::Replace)?;
+        let (view, doc) = current!(app.editor);
+        doc.set_selection(view.id, Selection::point(3));
+        app.editor.enter_select_mode();
+
+        // The protocol starts inside the first grapheme; the normal-mode range
+        // would end at edge 2 rather than the existing anchor at edge 3.
+        let range = lsp::Range::new(lsp::Position::new(0, 1), lsp::Position::new(0, 2));
+        jump_to_position(
+            &mut app.editor,
+            &file,
+            range,
+            OffsetEncoding::Utf32,
+            Action::Replace,
         );
+        let (view, doc) = current_ref!(&app.editor);
+        assert_eq!(doc.selection(view.id), &Selection::single(3, 0));
         Ok(())
     }
 }

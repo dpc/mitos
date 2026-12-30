@@ -488,6 +488,8 @@ impl<'a> TextRenderer<'a> {
             Grapheme::Other { ref g } if g == "\u{00A0}" => &palette.nbsp,
             Grapheme::Other { ref g } if g == "\u{202F}" => &palette.nnbsp,
             Grapheme::Other { ref g } => g,
+            // Overlays can style a newline, but only whitespace settings
+            // choose its glyph.
             Grapheme::Newline => &self.whitespace.newline,
         };
 

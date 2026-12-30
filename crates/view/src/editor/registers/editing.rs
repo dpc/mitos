@@ -11,7 +11,11 @@ use crate::{
     Editor,
 };
 use anyhow::Result;
-use editor_core::{transform::PastePosition, Transaction};
+use editor_core::{
+    selection::{active_stored_selection, effective_char_range, effective_char_selection},
+    transform::PastePosition,
+    Transaction,
+};
 use std::borrow::Cow;
 
 /// [`editing::paste`] or [`editing::paste_all`].
@@ -28,46 +32,60 @@ impl Editor {
     /// Copy each selection into a register, returning the number of copied ranges.
     pub fn yank_selections(&mut self, register: char) -> Result<usize> {
         let (view, doc) = current_ref!(self);
+        let text = doc.text().slice(..);
         let values: Vec<_> = doc
             .selection(view.id)
-            .fragments(doc.text().slice(..))
-            .map(Cow::into_owned)
+            .iter()
+            .map(|range| {
+                effective_char_range(text, *range)
+                    .map(|operand| operand.fragment(text).into_owned())
+            })
             .collect();
+        if values.iter().all(Option::is_none) {
+            return Ok(0);
+        }
+        let values: Vec<_> = values.into_iter().map(Option::unwrap_or_default).collect();
         let count = values.len();
         self.registers.write(register, values)?;
         Ok(count)
     }
 
-    /// Copy all selections into one value, retaining separators even around empty fragments.
+    /// Copy all character operands into one value, omitting points without an operand.
     pub fn yank_joined_selections(&mut self, register: char, separator: &str) -> Result<usize> {
         let (view, doc) = current_ref!(self);
-        let selection = doc.selection(view.id);
+        let text = doc.text().slice(..);
         let mut joined = String::new();
-        for (index, fragment) in selection.fragments(doc.text().slice(..)).enumerate() {
-            if index != 0 {
-                joined.push_str(separator);
+        let mut count = 0;
+        for range in doc.selection(view.id) {
+            if let Some(operand) = effective_char_range(text, *range) {
+                if count != 0 {
+                    joined.push_str(separator);
+                }
+                joined.push_str(&operand.fragment(text));
+                count += 1;
             }
-            joined.push_str(&fragment);
         }
-        let count = selection.len();
-        self.registers.write(register, vec![joined])?;
+        if count != 0 {
+            self.registers.write(register, vec![joined])?;
+        }
         Ok(count)
     }
 
-    pub fn yank_primary_selection(&mut self, register: char) -> Result<()> {
+    /// Copy the primary character operand, or return false if the cursor is at EOF.
+    pub fn yank_primary_selection(&mut self, register: char) -> Result<bool> {
         let (view, doc) = current_ref!(self);
-        let value = doc
-            .selection(view.id)
-            .primary()
-            .fragment(doc.text().slice(..))
-            .into_owned();
-        self.registers.write(register, vec![value])
+        let text = doc.text().slice(..);
+        let Some(operand) = effective_char_range(text, doc.selection(view.id).primary()) else {
+            return Ok(false);
+        };
+        self.registers
+            .write(register, vec![operand.fragment(text).into_owned()])?;
+        Ok(true)
     }
 
     /// Delete selections, optionally yanking first. Rejected edits leave registers and mode alone.
     pub fn delete_selections(&mut self, register: Option<char>) -> Result<()> {
-        self.remove_selected_text(register)?;
-        if self.mode() == Mode::Select {
+        if self.remove_selected_text(register, false)?.is_some() && self.mode() == Mode::Select {
             self.set_mode(Mode::Normal);
         }
         Ok(())
@@ -75,7 +93,9 @@ impl Editor {
 
     /// Change selections into insertion points, preserving linewise change behavior.
     pub fn change_selections(&mut self, register: Option<char>, count: usize) -> Result<()> {
-        let linewise = self.remove_selected_text(register)?;
+        let Some(linewise) = self.remove_selected_text(register, true)? else {
+            return Ok(());
+        };
         if linewise {
             let (view, doc) = current!(self);
             editing::insert::open_lines(
@@ -91,12 +111,19 @@ impl Editor {
     }
 
     /// Validate text mutation before invoking an external clipboard provider or changing registers.
-    fn remove_selected_text(&mut self, register: Option<char>) -> Result<bool> {
+    fn remove_selected_text(
+        &mut self,
+        register: Option<char>,
+        change: bool,
+    ) -> Result<Option<bool>> {
         let (view, doc) = current!(self);
         let text = doc.text();
         let selection = doc.selection(view.id);
-        let linewise = selection.iter().all(|range| {
-            let slice = text.slice(..);
+        let slice = text.slice(..);
+        let Some(operands) = effective_char_selection(slice, selection) else {
+            return Ok(None);
+        };
+        let linewise = operands.iter().all(|range| {
             if range.slice(slice).len_lines(stdx::rope::LINE_TYPE) < 2 {
                 return false;
             }
@@ -105,18 +132,32 @@ impl Editor {
                 && range.to()
                     == slice.line_to_char_idx((end + 1).min(slice.len_lines(stdx::rope::LINE_TYPE)))
         });
-        let transaction =
-            Transaction::delete_by_selection(text, selection, |range| (range.from(), range.to()));
+        let transaction = Transaction::delete(
+            text,
+            operands.iter().map(|range| (range.from(), range.to())),
+        );
         doc.validate_changes(transaction.changes())?;
         if let Some(register) = register.filter(|&name| name != '_') {
             let values = selection
-                .fragments(text.slice(..))
-                .map(Cow::into_owned)
+                .iter()
+                .map(|range| {
+                    effective_char_range(slice, *range)
+                        .map(|operand| operand.fragment(slice).into_owned())
+                        .unwrap_or_default()
+                })
                 .collect();
             self.registers.write(register, values)?;
         }
+        let transaction = if change {
+            let active =
+                active_stored_selection(slice, selection).expect("there are active operands");
+            let mapped = active.map_no_normalize(transaction.changes());
+            transaction.with_selection(mapped)
+        } else {
+            transaction
+        };
         editing::apply(doc, &transaction, view.id)?;
-        Ok(linewise)
+        Ok(Some(linewise))
     }
 
     /// Paste saved, contextual, or clipboard values using the current editing mode.

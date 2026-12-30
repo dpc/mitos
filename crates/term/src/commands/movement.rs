@@ -4,7 +4,7 @@ use view::editing::movement::{
     self as shared, LineBoundary, LineMotion, ScrollCursor, TextMotion, WordMotionTarget,
 };
 
-use editor_core::movement::{self, Direction, Movement};
+use editor_core::movement::{self, DestinationMotion, Direction, Movement};
 use ui_core::keyboard::KeyCode;
 use view::{align_view, document::Mode, editor::Motion, Align, Editor};
 
@@ -13,6 +13,7 @@ use crate::smooth_scroll::animate;
 
 fn move_impl(cx: &mut Context, lines: LineMotion, dir: Direction, behaviour: Movement) {
     let count = cx.count();
+    let (_, behaviour) = linear_motion_mode(cx.editor.mode(), behaviour);
     let (view, doc) = current!(cx.editor);
     view::editing::movement::move_lines(doc, view, lines, dir, count, behaviour);
 }
@@ -21,10 +22,19 @@ fn move_char_impl(cx: &mut Context, dir: Direction, behaviour: Movement) {
     text_motion(cx, TextMotion::Character(dir), behaviour);
 }
 
+fn linear_motion_mode(mode: Mode, behaviour: Movement) -> (DestinationMotion, Movement) {
+    match mode {
+        Mode::Insert => (DestinationMotion::Relocation, Movement::Move),
+        Mode::Select => (DestinationMotion::LinearSelecting, Movement::Extend),
+        Mode::Normal => (DestinationMotion::LinearSelecting, behaviour),
+    }
+}
+
 fn text_motion(cx: &mut Context, motion: TextMotion, behaviour: Movement) {
     let count = cx.count();
+    let (shape, behaviour) = linear_motion_mode(cx.editor.mode(), behaviour);
     let (view, doc) = current!(cx.editor);
-    shared::move_text(doc, view.id, motion, count, behaviour);
+    shared::move_text(doc, view.id, motion, count, behaviour, shape);
 }
 
 pub(super) fn move_char_left(cx: &mut Context) {
@@ -211,11 +221,7 @@ pub(super) fn move_next_sub_word_end(cx: &mut Context) {
 fn goto_para_impl(cx: &mut Context, direction: Direction) {
     let count = cx.count();
     cx.editor.apply_motion(move |editor: &mut Editor| {
-        let behaviour = if editor.mode() == Mode::Select {
-            Movement::Extend
-        } else {
-            Movement::Move
-        };
+        let (shape, behaviour) = linear_motion_mode(editor.mode(), Movement::Move);
         let (view, doc) = current!(editor);
         shared::move_text(
             doc,
@@ -223,6 +229,7 @@ fn goto_para_impl(cx: &mut Context, direction: Direction) {
             TextMotion::Paragraph(direction),
             count,
             behaviour,
+            shape,
         );
     });
 }
@@ -303,14 +310,23 @@ fn find_char(cx: &mut Context, direction: Direction, inclusive: bool, extend: bo
             Movement::Move
         };
         let motion: Motion = Box::new(move |editor: &mut Editor| {
+            let (_, behaviour) = linear_motion_mode(editor.mode(), behaviour);
+            let insert = editor.mode() == Mode::Insert;
             let (view, doc) = current!(editor);
             let text = doc.text().slice(..);
-            let selection = doc.selection(view.id).clone().transform(|range| match ch {
-                Some(ch) => {
-                    movement::find_char(text, range, ch, count, direction, inclusive, behaviour)
-                }
-                None => {
-                    movement::find_line_ending(text, range, count, direction, inclusive, behaviour)
+            let selection = doc.selection(view.id).clone().transform(|range| {
+                let found = match ch {
+                    Some(ch) => {
+                        movement::find_char(text, range, ch, count, direction, inclusive, behaviour)
+                    }
+                    None => movement::find_line_ending(
+                        text, range, count, direction, inclusive, behaviour,
+                    ),
+                };
+                if insert {
+                    editor_core::Range::point(found.head)
+                } else {
+                    found
                 }
             });
             doc.set_selection(view.id, selection);

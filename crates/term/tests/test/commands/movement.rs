@@ -3,11 +3,71 @@ use super::*;
 #[tokio::test(flavor = "multi_thread")]
 async fn test_move_parent_node_end() -> anyhow::Result<()> {
     let tests = vec![
-        ("fn f() { #[x|]#; }\n", "<A-e>", "fn f() { x#[;|]# }\n"),
+        // single cursor stays single cursor, first goes to end of current
+        // node, then parent
         (
-            "fn f() { #[x|]#; }\n",
+            indoc! {r##"
+                fn foo() {
+                    let result = if true {
+                        "yes"
+                    } else {
+                        "no#[|]#"
+                    }
+                }
+            "##},
+            "<A-e>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        \"no#[\"|]#
+                    }
+                }
+            "},
+        ),
+        (
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        \"no\"#[|]#
+                    }
+                }
+            "},
+            "<A-e>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        \"no\"#[
+                    }|]#
+                }
+            "},
+        ),
+        // Select mode extends from the point through successive parent ends.
+        (
+            indoc! {r##"
+                fn foo() {
+                    let result = if true {
+                        "yes"
+                    } else {
+                        "no#[|]#"
+                    }
+                }
+            "##},
             "v<A-e><A-e>",
-            "fn f() { #[x; |]#}\n",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        \"no#[\"
+                    }|]#
+                }
+            "},
         ),
     ];
 
@@ -21,11 +81,92 @@ async fn test_move_parent_node_end() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_move_parent_node_start() -> anyhow::Result<()> {
     let tests = vec![
-        ("fn f() { #[x|]#; }\n", "<A-b>", "fn f() #[{|]# x; }\n"),
+        // single cursor stays single cursor, first goes to end of current
+        // node, then parent
         (
-            "fn f() { #[x|]#; }\n",
-            "v<A-b><A-b>",
-            "#[|fn f() { ]#x; }\n",
+            indoc! {r##"
+                fn foo() {
+                    let result = if true {
+                        "yes"
+                    } else {
+                        "no#[|]#"
+                    }
+                }
+            "##},
+            "<A-b>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        #[|\"no]#\"
+                    }
+                }
+            "},
+        ),
+        (
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else {
+                        \"no\"#[|]#
+                    }
+                }
+            "},
+            "<A-b>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else #[|{
+                        \"no\"]#
+                    }
+                }
+            "},
+        ),
+        // Repeated Select-mode parent starts keep the original point as anchor.
+        (
+            indoc! {r##"
+                fn foo() {
+                    let result = if true {
+                        "yes"
+                    } else {
+                        "no#[|]#"
+                    }
+                }
+            "##},
+            "v<A-b><A-b><A-b>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } #[|else {
+                        \"no]#\"
+                    }
+                }
+            "},
+        ),
+        (
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } else #[|]#{
+                        \"no\"
+                    }
+                }
+            "},
+            "<A-b>",
+            indoc! {"\
+                fn foo() {
+                    let result = if true {
+                        \"yes\"
+                    } #[|else ]#{
+                        \"no\"
+                    }
+                }
+            "},
         ),
     ];
 
@@ -91,7 +232,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                     let result = if true {
                         "yes"
                     } else {
-                        "no#["|]#
+                        "no"#[|]#
                     }
                 }
             "##},
@@ -101,30 +242,30 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                     let result = if true {
                         \"yes\"
                     } else {
-                        \"no\"#[|\n]#
-                    }
+                        \"no\"
+                    }#[|]#
                 }
             "},
         ),
         (
-            indoc! {"\
+            indoc! {r##"
                 fn foo() {
                     let result = if true {
-                        \"yes\"
+                        "yes"
                     } else {
-                        \"no\"#[\n|]#
+                        "no"#[|]#
                     }
                 }
-            "},
-            "i<tab>",
+            "##},
+            "i<tab><tab>",
             indoc! {"\
                 fn foo() {
                     let result = if true {
                         \"yes\"
                     } else {
                         \"no\"
-                    }#[|\n]#
-                }
+                    }
+                }#[|]#
             "},
         ),
         // appending to the end of a line should still look at the current
@@ -135,7 +276,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                     let result = if true {
                         \"yes\"
                     } else {
-                        \"no#[\"|]#
+                        \"no\"#[|]#
                     }
                 }
             "},
@@ -146,7 +287,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                         \"yes\"
                     } else {
                         \"no\"
-                    }#[\n|]#
+                    }#[|]#
                 }
             "},
         ),
@@ -157,7 +298,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                     let result = if true {
                         \"yes\"
                     } else {
-                        #[\"no\"|]#
+                        #[|]#\"no\"
                     }
                 }
             "},
@@ -167,7 +308,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                     let result = if true {
                         \"yes\"
                     } else {
-                            #[|\"no\"]#
+                            #[|]#\"no\"
                     }
                 }
             "},
@@ -191,7 +332,7 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                         \"yes\"
                     } else {
                         \"no\"
-                    }#[\n|]#
+                    }#[|]#
                 }
             "},
         ),
@@ -209,17 +350,17 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             indoc! {"\
                 fn foo() {
                     let result = if true {
-                            #[|\"yes\"
+                        \"yes\"
                     } else {
-                        \"no\"]#
-                    }
+                        \"no\"
+                    }#[|]#
                 }
             "},
         ),
         (
             indoc! {"\
                 fn foo() {
-                    #[l|]#et result = if true {
+                    l#[|]#et result = if true {
                         #(\"yes\"
                     } else {
                         \"no\"|)#
@@ -229,11 +370,11 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             "i<tab>",
             indoc! {"\
                 fn foo() {
-                        #[|l]#et result = if true {
-                            #(|\"yes\"
+                    let result = if true {
+                        \"yes\"
                     } else {
-                        \"no\")#
-                    }
+                        \"no\"
+                    }#[|]#
                 }
             "},
         ),
@@ -241,9 +382,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             indoc! {"\
                 fn foo() {
                     let result = if true {
-                        \"yes\"#[\n|]#
+                        \"yes\"#[|]#
                     } else {
-                        \"no\"#(\n|)#
+                        \"no\"#(|)#
                     }
                 }
             "},
@@ -252,30 +393,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                 fn foo() {
                     let result = if true {
                         \"yes\"
-                    }#[| ]#else {
+                    }#[|]# else {
                         \"no\"
-                    }#(|\n)#
-                }
-            "},
-        ),
-        (
-            indoc! {"\
-                fn foo() {
-                    let result = if true {
-                        #[\"yes\"|]#
-                    } else {
-                        #(\"no\"|)#
-                    }
-                }
-            "},
-            "i<tab>",
-            indoc! {"\
-                fn foo() {
-                    let result = if true {
-                            #[|\"yes\"]#
-                    } else {
-                            #(|\"no\")#
-                    }
+                    }#(|)#
                 }
             "},
         ),
@@ -285,9 +405,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             indoc! {"\
                 fn foo() {
                     let result = if true {
-                        #[\"yes\"\n|]#
+                        \"yes\"#[|]#
                     } else {
-                        \"no#(\"\n|)#
+                        #(|)#\"no\"
                     }
                 }
             "},
@@ -296,9 +416,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
                 fn foo() {
                     let result = if true {
                         \"yes\"
-                    }#[| ]#else {
-                        \"no\"
-                    }#(|\n)#
+                    }#[|]# else {
+                        \"no\"#(|)#
+                    }
                 }
             "},
         ),
@@ -307,9 +427,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             indoc! {"\
                 fn foo() {
                     let result = if true {
-                        #[\"yes\"\n|]#
+                        \"yes\"#[|]#
                     } else {
-                        \"no#(\"\n|)#
+                        \"no\"#(|)#
                     }
                 }
             "},
@@ -317,9 +437,9 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
             indoc! {"\
                 fn foo() {
                     let result = if true {
-                            #[|\"yes\"\n]#
+                        \"yes\"   #[|]#
                     } else {
-                        \"no #(|\"\n)#
+                        \"no\"    #(|)#
                     }
                 }
             "},
@@ -331,6 +451,52 @@ async fn test_smart_tab_move_parent_node_end() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn smart_tab_advances_active_snippet() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new().build()?;
+    let snippet = snippets::Snippet::parse("${1:foo}-$0")?;
+    app.editor.insert_snippet(&snippet)?;
+    test_key_sequence(
+        &mut app,
+        Some("<tab>"),
+        Some(&|app| {
+            let (view, doc) = view::current_ref!(app.editor);
+            assert_eq!(
+                LineFeedHandling::Native.apply("foo-"),
+                doc.text().to_string()
+            );
+            assert_eq!(Selection::point(4), *doc.selection(view.id));
+        }),
+        false,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_smart_tab_inserts_indentation() -> anyhow::Result<()> {
+    let mut config = test_config();
+    config.editor.indent.smart_tab.as_mut().unwrap().enable = false;
+    test_with_config(
+        AppBuilder::new()
+            .with_file("foo.rs", None)
+            .with_config(config),
+        (
+            indoc! {"\
+                fn foo() {
+                    \"yes\"#[|]#
+                }
+            "},
+            "i<tab>",
+            indoc! {"\
+                fn foo() {
+                    \"yes\"   #[|]#
+                }
+            "},
+        ),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -427,7 +593,7 @@ async fn match_bracket() -> anyhow::Result<()> {
         // fwd
         (
             indoc! {r##"
-                fn foo(x: usize) -> usize { #[x|]# + 1 }
+                fn foo(x: usize) -> usize { #[|]#x + 1 }
             "##},
             "mm",
             indoc! {r##"
@@ -437,27 +603,27 @@ async fn match_bracket() -> anyhow::Result<()> {
         // backward
         (
             indoc! {r##"
-                fn foo(x: usize) -> usize { #[x|]# + 1 }
+                fn foo(x: usize) -> usize { #[|]#x + 1 }
             "##},
             "mmmm",
             indoc! {r##"
-                fn foo(x: usize) -> usize #[{|]# x + 1 }
+                fn foo(x: usize) -> usize #[|{]# x + 1 }
             "##},
         ),
-        // avoid false positive inside string literal
+        // A bitwise OR is not a delimiter pair.
         (
             indoc! {r##"
-                fn foo() -> &'static str { "(hello#[ |]#world)" }
+                fn foo() -> usize { 1 #[|]#| 2 }
             "##},
             "mm",
             indoc! {r##"
-                fn foo() -> &'static str { "(hello world)#["|]# }
+                fn foo() -> usize { 1 | 2 #[}|]#
             "##},
         ),
         // make sure matching on quotes works
         (
             indoc! {r##"
-                fn foo() -> &'static str { "(hello#[ |]#world)" }
+                fn foo() -> &'static str { "(hello#[|]# world)" }
             "##},
             "mm",
             indoc! {r##"
@@ -467,11 +633,11 @@ async fn match_bracket() -> anyhow::Result<()> {
         // .. on both ends
         (
             indoc! {r##"
-                fn foo() -> &'static str { "(hello#[ |]#world)" }
+                fn foo() -> &'static str { "(hello#[|]# world)" }
             "##},
             "mmmm",
             indoc! {r##"
-                fn foo() -> &'static str { #["|]#(hello world)" }
+                fn foo() -> &'static str { #[|"]#(hello world)" }
             "##},
         ),
         // match on siblings nodes
@@ -479,7 +645,7 @@ async fn match_bracket() -> anyhow::Result<()> {
             indoc! {r##"
                 fn foo(bar: Option<usize>) -> usize {
                     match bar {
-                        Some(b#[a|]#r) => bar,
+                        Some(b#[|]#ar) => bar,
                         None => 42,
                     } 
                 }
@@ -488,7 +654,7 @@ async fn match_bracket() -> anyhow::Result<()> {
             indoc! {r##"
                 fn foo(bar: Option<usize>) -> usize {
                     match bar {
-                        Some#[(|]#bar) => bar,
+                        Some#[|(]#bar) => bar,
                         None => 42,
                     } 
                 }
@@ -497,11 +663,11 @@ async fn match_bracket() -> anyhow::Result<()> {
         // gracefully handle multiple sibling brackets (usally for errors/incomplete syntax trees)
         // in the past we selected the first > instead of the second > here
         (
-            indoc! {r##"
+            indoc! {"
                 fn foo() {
-                    foo::<b#[a|]#r<>> 
+                    foo::<b#[|]#ar<>>\x20
                 }
-            "##},
+            "},
             "mm",
             indoc! {r##"
                 fn foo() {
@@ -512,7 +678,7 @@ async fn match_bracket() -> anyhow::Result<()> {
         // named node with 2 or more children
         (
             indoc! {r##"
-                use a::#[{|]#
+                use a::#[|]#{
                     b::{c, d, e, f, g},
                     h, i, j, k, l, m, n,
                 };
@@ -533,7 +699,7 @@ async fn match_bracket() -> anyhow::Result<()> {
         // them here
         (
             indoc! {r##"
-                foo_python = "mm does not#[ |]#work on this string"
+                foo_python = "mm does not#[|]# work on this string"
             "##},
             "mm",
             indoc! {r##"
@@ -542,13 +708,18 @@ async fn match_bracket() -> anyhow::Result<()> {
         ),
         (
             indoc! {r##"
-                foo_python = "mm does not#[ |]#work on this string"
+                foo_python = "mm does not#[|]# work on this string"
             "##},
             "mmmm",
             indoc! {r##"
-                foo_python = #["|]#mm does not work on this string"
+                foo_python = #[|"]#mm does not work on this string"
             "##},
         ),
+    ];
+    let plain_tests = [
+        ("#[|]#「é」", "mm", "「é#[」|]#"),
+        ("「é」#[|]#", "mm", "#[|「]#é」"),
+        ("()#[|]#[]", "mm", "()[#[]|]#"),
     ];
 
     for test in rust_tests {
@@ -558,6 +729,9 @@ async fn match_bracket() -> anyhow::Result<()> {
     for test in python_tests {
         println!("{test:?}");
         test_with_config(AppBuilder::new().with_file("foo.py", None), test).await?;
+    }
+    for case in plain_tests {
+        test(case).await?;
     }
 
     Ok(())

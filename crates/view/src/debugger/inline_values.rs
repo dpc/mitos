@@ -182,7 +182,7 @@ impl Editor {
             let server = self.language_server_by_id(id)?;
             let encoding = server.offset_encoding();
             let frame_id = i32::try_from(frame.id).ok()?;
-            let stopped = super::source::frame_selection(&text, &frame)?.primary();
+            let stopped = super::source::frame_range(&text, &frame)?;
             let stopped_location = lsp_client::util::range_to_lsp_range(&text, stopped, encoding);
             let range = lsp_client::util::range_to_lsp_range(
                 &text,

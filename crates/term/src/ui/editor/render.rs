@@ -399,7 +399,8 @@ impl PaneRenderer {
             decorations.add_decoration(line_decoration);
         }
 
-        let overlays = Self::overlays(editor, doc, view, &layout, &ranges, options, is_focused);
+        let (overlays, eof_cursor) =
+            Self::overlays(editor, doc, view, &layout, &ranges, options, is_focused);
 
         if inner.width < content.width {
             Self::render_gutter(
@@ -415,16 +416,20 @@ impl PaneRenderer {
 
         Self::render_rulers(editor, doc, view, inner, surface, theme);
 
-        let primary_cursor = doc
-            .selection(view.id)
-            .primary()
-            .cursor(doc.text().slice(..));
+        let primary_cursor = doc.selection(view.id).primary().head;
         let cursor = Cell::new(None);
         if is_focused {
             // Only the rendered grapheme establishes a visible cursor this frame.
             decorations.add_decoration(text_decorations::Cursor {
                 position: &cursor,
                 primary_cursor,
+            });
+        }
+        let eof_position = Cell::new(None);
+        if eof_cursor.is_some() {
+            decorations.add_decoration(text_decorations::Cursor {
+                position: &eof_position,
+                primary_cursor: doc.text().len_chars(),
             });
         }
         decorations::add(
@@ -451,6 +456,13 @@ impl PaneRenderer {
                 decorations,
                 styles,
             );
+        }
+
+        if let (Some(highlight), Some(position)) = (eof_cursor, eof_position.get()) {
+            // The formatter supplies a real display cell but this edge has no
+            // source grapheme to which a document overlay could apply.
+            surface[(inner.x + position.col as u16, inner.y + position.row as u16)]
+                .set_style(theme.highlight(highlight));
         }
 
         if doc.is_live()
@@ -490,7 +502,10 @@ impl PaneRenderer {
         ranges: &[std::ops::Range<usize>],
         options: PaneOptions,
         is_focused: bool,
-    ) -> Vec<editor_core::highlight::OverlayHighlights> {
+    ) -> (
+        Vec<editor_core::highlight::OverlayHighlights>,
+        Option<editor_core::highlight::Highlight>,
+    ) {
         let theme = &editor.theme;
         let config = editor.config();
         let mut overlays = Vec::new();
@@ -538,21 +553,24 @@ impl PaneRenderer {
             if let Some(tabstops) = highlights::tabstop_highlights(doc, theme) {
                 overlays.push(tabstops);
             }
-            overlays.push(highlights::selection_highlights(
-                editor.mode(),
-                doc,
-                view,
-                theme,
-                &config.cursor,
-                options.terminal_focused,
-                options.is_cursor_owner,
-            ));
-            if let Some(overlay) = highlights::matching_bracket_highlight(view, doc, theme) {
-                overlays.push(overlay);
-            }
+        }
+        let selection = highlights::selection_highlights(
+            editor.mode(),
+            doc,
+            view,
+            theme,
+            &config.cursor,
+            options.terminal_focused,
+            is_focused && options.is_cursor_owner,
+        );
+        overlays.extend(selection.overlays);
+        if is_focused
+            && let Some(overlay) = highlights::matching_bracket_highlight(view, doc, theme)
+        {
+            overlays.push(overlay);
         }
 
-        overlays
+        (overlays, selection.eof_cursor)
     }
 
     fn render_view_border(editor: &Editor, view: &View, viewport: Rect, surface: &mut Surface) {
@@ -874,13 +892,15 @@ impl PaneRenderer {
             widgets::{Paragraph, Widget, Wrap},
         };
 
-        let cursor = doc
-            .selection(view.id)
-            .primary()
-            .cursor(doc.text().slice(..));
+        let cursor = doc.selection(view.id).primary().head;
 
         let diagnostics = doc.diagnostics().iter().filter(|diagnostic| {
-            diagnostic.range.start <= cursor && diagnostic.range.end >= cursor
+            let range = &diagnostic.range;
+            if range.start == range.end {
+                cursor == range.start
+            } else {
+                range.start <= cursor && cursor < range.end
+            }
         });
 
         let warning = theme.get("warning");

@@ -4,8 +4,13 @@ use stdx::rope::RopeExt as _;
 mod identity;
 pub use identity::DebuggerSource;
 
+use crate::{document::Mode, Document, View};
 use dap::StackFrame;
-use editor_core::{line_ending::get_line_ending, Rope, Selection};
+use editor_core::{
+    line_ending::get_line_ending,
+    movement::{Movement, TargetSelection},
+    Range, Rope, Selection,
+};
 
 /// Bind file-backed protocol locations using the same path policy as document opening.
 pub(super) fn normalize_path(source: &mut dap::Source) {
@@ -49,7 +54,7 @@ pub fn frame_line_range(frame: &StackFrame) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
-pub(crate) fn frame_selection(text: &Rope, frame: &StackFrame) -> Option<Selection> {
+pub(super) fn frame_range(text: &Rope, frame: &StackFrame) -> Option<Range> {
     let start = position_to_char(text, frame.line, frame.column)?;
     let end = if frame.end_line.is_some() || frame.end_column.is_some() {
         position_to_char(
@@ -62,7 +67,23 @@ pub(crate) fn frame_selection(text: &Rope, frame: &StackFrame) -> Option<Selecti
     } else {
         start
     };
-    Some(Selection::single(start, end))
+    Some(Range::new(start, end))
+}
+
+/// Place the cursor at the start of a stack frame's natural source range.
+pub(crate) fn place_frame(doc: &mut Document, view: &mut View, frame: &StackFrame, mode: Mode) {
+    let Some(range) = frame_range(doc.text(), frame) else {
+        return;
+    };
+    let target = TargetSelection::nondirectional(range.grapheme_aligned(doc.text().slice(..)));
+    let movement = if mode == Mode::Select {
+        Movement::Extend
+    } else {
+        Movement::Move
+    };
+    let range = target.apply(doc.selection(view.id).primary(), movement);
+    doc.set_selection(view.id, Selection::from(range));
+    crate::align_view(doc, view, crate::Align::Center);
 }
 
 /// A local preview is valid only when the adapter does not require source resolution.
@@ -202,7 +223,7 @@ impl crate::Editor {
             .get(&reference)
             .and_then(|cached| cached.document);
         if let Some(document) = cached.filter(|document| self.document(*document).is_some()) {
-            self.show_debugger_source(document, frame);
+            self.show_debugger_source(document, frame, self.mode());
             return;
         }
         let Ok((context, sender)) =
@@ -283,18 +304,20 @@ impl crate::Editor {
                     .get_mut(&reference)
                     .unwrap()
                     .document = Some(document);
-                editor.show_debugger_source(document, &frame);
+                editor.show_debugger_source(document, &frame, mode);
             },
         );
     }
 
-    fn show_debugger_source(&mut self, document: crate::DocumentId, frame: &StackFrame) {
+    fn show_debugger_source(
+        &mut self,
+        document: crate::DocumentId,
+        frame: &StackFrame,
+        mode: Mode,
+    ) {
         self.switch(document, crate::editor::Action::Replace);
         let (view, doc) = current!(self);
-        if let Some(selection) = frame_selection(doc.text(), frame) {
-            doc.set_selection(view.id, selection);
-            crate::align_view(doc, view, crate::Align::Center);
-        }
+        place_frame(doc, view, frame, mode);
     }
 
     pub(crate) fn debugger_source_changed(
@@ -347,14 +370,13 @@ mod tests {
             serde_json::json!({"id":1,"name":"main","line":1,"column":2,"endColumn":4}),
         )
         .unwrap();
-        assert_eq!(
-            frame_selection(&text, &frame),
-            Some(Selection::single(1, 2))
-        );
+        assert_eq!(frame_range(&text, &frame), Some(Range::new(1, 2)));
         frame.end_column = Some(1);
-        assert_eq!(frame_selection(&text, &frame), Some(Selection::point(1)));
+        assert_eq!(frame_range(&text, &frame), Some(Range::point(1)));
+        frame.column = 5;
+        assert_eq!(frame_range(&text, &frame), Some(Range::point(3)));
         frame.line = 0;
-        assert!(frame_selection(&text, &frame).is_none());
+        assert!(frame_range(&text, &frame).is_none());
         assert!(frame_line_range(&frame).is_none());
     }
 }

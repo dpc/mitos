@@ -126,11 +126,7 @@ async fn automatic_linked_editing_keeps_plain_completions_and_imports_in_sync() 
         f.app.editor.insert_char('z')?;
         assert_eq!(
             current_ref!(f.app.editor).1.text().to_string(),
-            if as_is {
-                format!("{prefix}😀 <taggezd>body</taggezd>\n")
-            } else {
-                format!("{prefix}😀 <taggedz>body</taggedz>\n")
-            }
+            format!("{prefix}😀 <taggedz>body</taggedz>\n")
         );
         let (view, doc) = current!(f.app.editor);
         assert!(view::editing::undo(doc, view.id));

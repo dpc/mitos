@@ -200,6 +200,11 @@ impl Editor {
         let id = target.doc;
         let enabled = self.config().lsp.enable;
         let mode = self.mode();
+        let movement = if mode == crate::document::Mode::Select {
+            editor_core::movement::Movement::Extend
+        } else {
+            editor_core::movement::Movement::Move
+        };
         let callbacks = self.handlers.structural_ranges.callbacks.clone();
         let doc = self.document_mut(id).unwrap();
         let state = doc.view_state_mut(view);
@@ -231,7 +236,7 @@ impl Editor {
         let Some(server) =
             server.filter(|_| matches!(action, SelectionAction::Expand | SelectionAction::Shrink))
         else {
-            syntax::select(doc, view, action);
+            syntax::select_with_movement(doc, view, action, movement);
             return;
         };
         let server_id = server.id();
@@ -303,7 +308,7 @@ impl Editor {
                             doc.set_expanded_selection(view, next, history);
                         }
                     } else {
-                        syntax::select(doc, view, action);
+                        syntax::select_with_movement(doc, view, action, movement);
                     }
                     for _ in 1..repeats {
                         editor.select_structure(view, action);

@@ -664,7 +664,8 @@ async fn change_navigation_respects_wrap_policy_and_counts() -> anyhow::Result<(
             assert_eq!(
                 doc.selection(view.id)
                     .primary()
-                    .cursor_line(doc.text().slice(..)),
+                    .line_range(doc.text().slice(..))
+                    .0,
                 expected,
                 "{keys}, wrap={wrap}"
             );
@@ -1658,7 +1659,7 @@ async fn conflict_marker_characters_support_horizontal_motion_and_manual_edits(
                 press_keys(&mut app, "gl").await?;
                 let (view, doc) = current_ref!(app.editor);
                 let source_end =
-                    doc.text().line_to_char_idx(marker_line + 1) - newline.chars().count() - 1;
+                    doc.text().line_to_char_idx(marker_line + 1) - newline.chars().count();
                 assert_eq!(
                     doc.selection(view.id)
                         .primary()

@@ -67,8 +67,10 @@ impl CompletionApply {
         let resulting_selection = primary
             .selection()
             .cloned()
-            .unwrap_or_else(|| selection.clone().map(primary.changes()))
-            .map(local.changes());
+            .unwrap_or_else(|| selection.clone().map_no_normalize(primary.changes()))
+            .map_no_normalize(local.changes());
+        local.apply(&mut after_primary);
+        let resulting_selection = resulting_selection.ensure_invariants(after_primary.slice(..));
         let transaction = primary.clone().compose(local);
         Self {
             trigger_offset,
@@ -308,14 +310,14 @@ impl Editor {
             .transaction
             .selection()
             .cloned()
-            .unwrap_or_else(|| selection.map(prepared.transaction.changes()));
+            .unwrap_or_else(|| selection.map_no_normalize(prepared.transaction.changes()));
         let mut changes = doc
             .savepoint_transaction(session.trigger.view, &prepared.savepoint)?
             .changes()
             .clone()
             .compose(prepared.transaction.changes().clone());
         if let Some(additional) = prepared.additional {
-            selection = selection.map(additional.changes());
+            selection = selection.map_no_normalize(additional.changes());
             changes = changes.compose(additional.changes().clone());
         }
         let transaction = Transaction::from(changes).with_selection(selection);
@@ -539,11 +541,7 @@ mod tests {
                 let cursor = range.cursor(doc.text().slice(..));
                 (cursor, cursor)
             },
-            &mut doc.snippet_ctx(
-                doc.text(),
-                doc.selection(view.id),
-                crate::document::Mode::Insert,
-            ),
+            &mut doc.snippet_ctx(doc.text(), doc.selection(view.id)),
         );
         let primary = primary
             .with_selection(snippet.first_selection(editor_core::movement::Direction::Forward, 1));
@@ -565,11 +563,7 @@ mod tests {
             doc.text(),
             &source,
             |_| (2, 3),
-            &mut doc.snippet_ctx(
-                doc.text(),
-                doc.selection(view.id),
-                crate::document::Mode::Insert,
-            ),
+            &mut doc.snippet_ctx(doc.text(), doc.selection(view.id)),
         );
         let primary = primary
             .with_selection(snippet.first_selection(editor_core::movement::Direction::Forward, 0));
@@ -617,13 +611,7 @@ mod tests {
                 OffsetEncoding::Utf16,
                 4,
                 replace_mode,
-                |_| {
-                    doc.snippet_ctx(
-                        doc.text(),
-                        doc.selection(view.id),
-                        crate::document::Mode::Insert,
-                    )
-                },
+                |_| doc.snippet_ctx(doc.text(), doc.selection(view.id)),
             )
             .unwrap();
             let mut text = doc.text().clone();

@@ -2,7 +2,8 @@
 
 use crate::{Document, View, ViewId};
 use editor_core::{
-    movement::{Direction, Movement},
+    graphemes::{ensure_grapheme_boundary_prev, next_grapheme_boundary},
+    movement::{Direction, Movement, TargetSelection},
     Range,
 };
 use language::object;
@@ -20,6 +21,16 @@ pub enum SelectionAction {
 /// Change structural selections, retaining expansion history only for expand/shrink.
 /// Returns whether the view is bound and syntax or saved expansion history was available.
 pub fn select(doc: &mut Document, view: ViewId, action: SelectionAction) -> bool {
+    select_with_movement(doc, view, action, Movement::Move)
+}
+
+/// Apply a structural selection, extending to a sibling's arrival edge in Select mode.
+pub fn select_with_movement(
+    doc: &mut Document,
+    view: ViewId,
+    action: SelectionAction,
+    movement: Movement,
+) -> bool {
     if doc.try_selection(view).is_none() {
         return false;
     }
@@ -38,9 +49,11 @@ pub fn select(doc: &mut Document, view: ViewId, action: SelectionAction) -> bool
     let next = match action {
         SelectionAction::Expand => object::expand_selection(syntax, text, current.clone()),
         SelectionAction::Shrink => object::shrink_selection(syntax, text, current.clone()),
-        SelectionAction::NextSibling => object::select_next_sibling(syntax, text, current.clone()),
+        SelectionAction::NextSibling => {
+            object::select_sibling(syntax, text, current.clone(), Direction::Forward, movement)
+        }
         SelectionAction::PreviousSibling => {
-            object::select_prev_sibling(syntax, text, current.clone())
+            object::select_sibling(syntax, text, current.clone(), Direction::Backward, movement)
         }
         SelectionAction::AllSiblings => object::select_all_siblings(syntax, text, current.clone()),
         SelectionAction::AllChildren => object::select_all_children(syntax, text, current.clone()),
@@ -82,14 +95,19 @@ pub fn match_brackets(doc: &mut Document, view: ViewId, movement: Movement) {
     let text = doc.text().slice(..);
     let selection = doc.selection(view).clone().transform(|range| {
         let pos = range.cursor(text);
-        let matched = match doc.syntax() {
-            Some(syntax) => {
-                language::match_brackets::find_matching_bracket_fuzzy(syntax, text, pos)
-            }
-            None => editor_core::match_brackets::find_matching_bracket_plaintext(text, pos),
-        };
-        matched.map_or(range, |pos| {
-            range.put_cursor(text, pos, movement == Movement::Extend)
+        let matched =
+            language::match_brackets::find_matching_bracket_fuzzy_at_edge(doc.syntax(), text, pos);
+        matched.map_or(range, |matched| {
+            let direction = if matched < pos {
+                Direction::Backward
+            } else {
+                Direction::Forward
+            };
+            let target = Range::new(
+                ensure_grapheme_boundary_prev(text, matched),
+                next_grapheme_boundary(text, matched),
+            );
+            TargetSelection::directional(target, direction).apply(range, movement)
         })
     });
     doc.set_selection(view, selection);
@@ -119,15 +137,10 @@ pub fn goto_object(
             doc.syntax_loader(),
             count,
         );
-        if movement == Movement::Extend {
-            let head = if next.head < range.anchor {
-                next.anchor
-            } else {
-                next.head
-            };
-            Range::new(range.anchor, head)
+        if next == range {
+            range
         } else {
-            next.with_direction(direction)
+            TargetSelection::directional(next, direction).apply(range, movement)
         }
     });
     doc.commit_changes();
@@ -270,6 +283,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structural_expansion_covers_the_selection_through_its_last_byte() {
+        let (view, _) = view_ids();
+        let mut doc = document("[1,2]", "json");
+        doc.set_selection(view, Selection::single(1, 3));
+        assert!(select(&mut doc, view, SelectionAction::Expand));
+        assert_eq!(doc.selection(view).primary(), Range::new(0, 5));
+    }
+
+    #[tokio::test]
     async fn bracket_matching_works_without_syntax_and_extends_over_unicode() {
         let (view, _) = view_ids();
         let mut doc = document("(é)", "json");
@@ -282,8 +304,10 @@ mod tests {
         );
         assert_eq!(
             doc.selection(view).primary().cursor(doc.text().slice(..)),
-            2
+            3
         );
+        match_brackets(&mut doc, view, Movement::Move);
+        assert_eq!(doc.selection(view).primary(), Range::new(1, 0));
     }
 
     #[tokio::test]

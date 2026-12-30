@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use editor_core::selection::effective_char_range;
 use editor_core::{Range, Rope, Selection, SmallVec, Tendril, Transaction};
 use event::{cancelable_future, register_hook};
 use stdx::rope::RopeSliceExt;
@@ -122,6 +123,13 @@ async fn filter(
         let mut ranges = SmallVec::with_capacity(selection.len());
         let mut primary = None;
         for (index, range) in selection.ranges().iter().enumerate() {
+            let Some(range) = effective_char_range(text.slice(..), *range) else {
+                if index == selection.primary_index() || primary.is_none() {
+                    primary = Some(ranges.len());
+                }
+                ranges.push(*range);
+                continue;
+            };
             match run(
                 shell,
                 command,
@@ -131,7 +139,7 @@ async fn filter(
             .await
             {
                 Ok(_) => {
-                    ranges.push(*range);
+                    ranges.push(range);
                     if index >= selection.primary_index() && primary.is_none() {
                         primary = Some(ranges.len() - 1);
                     }
@@ -150,6 +158,15 @@ async fn filter(
     let mut shell_output: Option<Tendril> = None;
     let mut offset = 0isize;
     for range in selection.ranges() {
+        let operand = if pipe {
+            effective_char_range(text.slice(..), *range)
+        } else {
+            Some(*range)
+        };
+        let Some(range) = operand else {
+            ranges.push(Range::point(range.head.checked_add_signed(offset).unwrap()));
+            continue;
+        };
         let output = if let Some(output) = &shell_output {
             output.clone()
         } else {
@@ -258,6 +275,31 @@ pub(crate) fn register_hooks(events: &event::EventHub) {
 #[cfg(all(test, unix))]
 mod tests {
     use std::path::Path;
+
+    #[tokio::test]
+    async fn pipe_replaces_only_the_right_grapheme_and_preserves_a_primary_eof_point() {
+        use super::*;
+        let mut text = Rope::from("ae\u{301}b");
+        let selection = Selection::new([Range::point(1), Range::point(4)].into_iter().collect(), 1);
+        let shell = vec!["sh".into(), "-c".into()];
+        let FilterResult::Transaction(transaction) = filter(
+            &shell,
+            "printf X",
+            Path::new("."),
+            &text,
+            &selection,
+            ShellBehavior::Replace,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a replacement")
+        };
+        assert!(transaction.apply(&mut text));
+        assert_eq!(text, "aXb");
+        let result = transaction.selection().unwrap();
+        assert_eq!(result.ranges(), &[Range::new(1, 2), Range::point(3)]);
+        assert_eq!(result.primary(), Range::point(3));
+    }
 
     #[tokio::test]
     async fn commands_use_the_captured_directory_and_preserve_stderr_priority() -> anyhow::Result<()>

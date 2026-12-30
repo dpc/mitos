@@ -1,10 +1,12 @@
 //! Character and line insertion, indentation, comment continuation, and insert-mode deletion.
 
-use super::{
-    context::Context, mode::insert_mode, snippets::goto_next_tabstop, syntax::move_parent_node_end,
-};
+use super::{context::Context, mode::insert_mode, snippets::goto_next_tabstop};
 use crate::key;
 use editor_config::SmartTabConfig;
+use editor_core::{
+    movement::{Direction, Movement},
+    Range, Selection,
+};
 use insert::LineBoundary;
 pub use insert::{CommentContinuation, Open};
 use stdx::rope::RopeExt as _;
@@ -43,7 +45,24 @@ pub fn smart_tab(cx: &mut Context) {
             if doc.active_snippet().is_some() {
                 goto_next_tabstop(cx);
             } else {
-                move_parent_node_end(cx);
+                cx.editor.apply_motion(|editor| {
+                    let (view, doc) = current!(editor);
+                    let Some(syntax) = doc.syntax() else {
+                        return;
+                    };
+                    let text = doc.text().slice(..);
+                    let selection = doc.selection(view.id).clone().transform(|range| {
+                        let target = language::movement::move_parent_node_end(
+                            syntax,
+                            text,
+                            Selection::point(range.head),
+                            Direction::Forward,
+                            Movement::Move,
+                        );
+                        Range::point(target.primary().head)
+                    });
+                    doc.set_selection(view.id, selection);
+                });
             }
             return;
         }

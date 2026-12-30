@@ -371,7 +371,7 @@ fn motions_count_fold_headers_and_preserve_columns_in_both_directions() {
             &mut annotations,
         );
         assert_eq!(back.cursor(text), 2);
-        assert!(back.to() > last.cursor(text));
+        assert_eq!(back.anchor, last.cursor(text));
         if soft_wrap {
             let wrapped = move_vertically_visual(
                 text,

@@ -84,7 +84,7 @@ mod tests {
         let result = transaction
             .selection()
             .cloned()
-            .unwrap_or_else(|| selection.map(transaction.changes()));
+            .unwrap_or_else(|| selection.map_no_normalize(transaction.changes()));
         assert!(transaction.apply(&mut doc));
         let (text, selection) = test::print(expected);
         assert_eq!(doc, text.as_str());
@@ -195,7 +195,7 @@ mod tests {
             let mut doc = Rope::from(text);
             let (transaction, selection) =
                 reorder_selection_contents(&doc, &selection, strategy, count).unwrap();
-            let selection = selection.map(transaction.changes());
+            let selection = selection.map_no_normalize(transaction.changes());
             assert!(transaction.apply(&mut doc));
             let (expected_text, expected_selection) = test::print(expected);
             assert_eq!(doc, expected_text.as_str());

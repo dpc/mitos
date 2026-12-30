@@ -24,7 +24,7 @@ fn app() -> AppBuilder {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_yanked_value_is_pasted_and_selected_separately() -> anyhow::Result<()> {
-    // Yank both words, keep one selection, then paste both after it.
+    // Yank both words, keep one selection, then test both aliases at its head.
     test_with_config(
         app(),
         (
@@ -39,7 +39,7 @@ async fn every_yanked_value_is_pasted_and_selected_separately() -> anyhow::Resul
         (
             "#[one|]# two #(three|)#\n",
             "y,<F2>",
-            "#[one|]#\n#(three|)#one two three\n",
+            "one#[one|]#\n#(three|)# two three\n",
         ),
     )
     .await?;
@@ -79,8 +79,12 @@ async fn count_register_and_undo_work_like_paste() -> anyhow::Result<()> {
     )
     .await?;
     test_with_config(app(), ("#[x|]# #(y|)#\n", "y,<F1>u", "#[x|]# y\n")).await?;
-    // Like `p`, select mode keeps the existing selection and returns to normal
-    // mode, so `l` then moves the cursor instead of extending the selection.
-    test_with_config(app(), ("#[x|]# #(y|)#\n", "y,v<F1>l", "x#[x|]#\ny y\n")).await?;
+    // Pasting exits Select mode. The following horizontal motion selects only
+    // the single grapheme crossed by each pasted selection's head.
+    test_with_config(
+        app(),
+        ("#[x|]# #(y|)#\n", "y,v<F1>l", "xx#[\n|]#y#( |)#y\n"),
+    )
+    .await?;
     Ok(())
 }

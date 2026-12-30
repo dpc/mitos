@@ -1,4 +1,7 @@
+use stdx::rope::RopeExt as _;
+
 use super::*;
+use editor_core::Range;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn change_line_above_comment() -> anyhow::Result<()> {
@@ -10,8 +13,8 @@ async fn change_line_above_comment() -> anyhow::Result<()> {
         "},
         ":lang rust<ret>c",
         indoc! {"\
-        #[
-        |]#// a comment
+        #[|]#
+        // a comment
         "},
     ))
     .await?;
@@ -29,11 +32,11 @@ async fn insert_newline_many_selections() -> anyhow::Result<()> {
             "},
         "i<ret>",
         indoc! {"\
-            \n#(|o)#ne
+            \n#(|)#one
 
-            #(|t)#wo
+            #(|)#two
 
-            #[|t]#hree
+            #[|]#three
             "},
     ))
     .await?;
@@ -47,13 +50,13 @@ async fn insert_newline_many_selections() -> anyhow::Result<()> {
             "},
         "i<ret>",
         indoc! {"\
-            \n#[|🏴‍☠️]#
-            #(|🏴‍☠️)#
-            #(|🏴‍☠️)#
+            \n#[|]#🏴‍☠️
+            #(|)#🏴‍☠️
+            #(|)#🏴‍☠️
 
-            #(|🏴‍☠️)#
-            #(|🏴‍☠️)#
-            #(|🏴‍☠️)#
+            #(|)#🏴‍☠️
+            #(|)#🏴‍☠️
+            #(|)#🏴‍☠️
             "},
     ))
     .await?;
@@ -67,24 +70,24 @@ async fn insert_newline_many_selections() -> anyhow::Result<()> {
         "i<ret>",
         indoc! {"\
             id
-            #(|1)#,Item
-            #(|1)#,cost
-            #(|1)#,location
-            #(|1)#
+            #(|)#1,Item
+            #(|)#1,cost
+            #(|)#1,location
+            #(|)#1
             id
-            #(|2)#,Item
-            #(|2)#,cost
-            #(|2)#,location
-            #(|2)#
+            #(|)#2,Item
+            #(|)#2,cost
+            #(|)#2,location
+            #(|)#2
             id
-            #(|1)#
-            #(|0)#,Item
-            #(|1)#
-            #(|0)#,cost
-            #(|1)#
-            #(|0)#,location
-            #(|1)#
-            #[|0]#"},
+            #(|)#1
+            #(|)#0,Item
+            #(|)#1
+            #(|)#0,cost
+            #(|)#1
+            #(|)#0,location
+            #(|)#1
+            #[|]#0"},
     ))
     .await?;
 
@@ -99,21 +102,21 @@ async fn insert_newline_many_selections() -> anyhow::Result<()> {
         "i<ret>",
         indoc! {"\
             real R〉
-            #(||)# 〈real R〉 @ 〈real R〉
+            #(|)#| 〈real R〉 @ 〈real R〉
 
-            #(||)# 〈real R〉 + 〈ureal R〉 i
-            #(||)# 〈real R〉 - 〈ureal R〉 i
+            #(|)#| 〈real R〉 + 〈ureal R〉 i
+            #(|)#| 〈real R〉 - 〈ureal R〉 i
 
-            #(||)# 〈real R〉 + i
-            #(||)# 〈real R〉 - i
-            #(||)# 〈real R〉 〈infnan〉 i
+            #(|)#| 〈real R〉 + i
+            #(|)#| 〈real R〉 - i
+            #(|)#| 〈real R〉 〈infnan〉 i
 
-            #(||)# + 〈ureal R〉 i
-            #(||)# - 〈ureal R〉 i
+            #(|)#| + 〈ureal R〉 i
+            #(|)#| - 〈ureal R〉 i
 
-            #(||)# 〈infnan〉 i
-            #(||)# + i
-            #[||]# - i"},
+            #(|)#| 〈infnan〉 i
+            #(|)#| + i
+            #[|]#| - i"},
     ))
     .await?;
 
@@ -125,15 +128,13 @@ async fn insert_newline_trim_trailing_whitespace() -> anyhow::Result<()> {
     // Trailing whitespace is trimmed.
     test((
         indoc! {"\
-            hello·······#[|
-            ]#world
+            hello·······#[|]#world
             "}
         .replace('·', " "),
         "i<ret>",
         indoc! {"\
             hello
-            #[|
-            ]#world
+            #[|]#world
             "}
         .replace('·', " "),
     ))
@@ -148,7 +149,7 @@ async fn insert_newline_trim_trailing_whitespace() -> anyhow::Result<()> {
         "i<ret>",
         indoc! {"\
             hello
-            #[|w]#orld
+            #[|]#world
             "}
         .replace('·', " "),
     ))
@@ -163,7 +164,7 @@ async fn insert_newline_trim_trailing_whitespace() -> anyhow::Result<()> {
         "i<ret>",
         indoc! {"\
             hello
-            #[|·]#····world
+            #[|]#·····world
             "}
         .replace('·', " "),
     ))
@@ -174,11 +175,23 @@ async fn insert_newline_trim_trailing_whitespace() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn insert_newline_trim_whitespace_to_previous_selection() -> anyhow::Result<()> {
-    test((
-        indoc! {"\"#[a|]# #(a|)# #(a|)#\""},
-        "c<ret>",
-        indoc! {"\"\n#[\n|]##(\n|)##(\"|)#"},
-    ))
+    test(TestCase {
+        in_text: String::from("\"a a a\"\n"),
+        in_selection: Selection::new(
+            [Range::new(1, 2), Range::new(3, 4), Range::new(5, 6)]
+                .into_iter()
+                .collect(),
+            0,
+        ),
+        in_keys: String::from("c<ret>"),
+        out_text: String::from("\"\n\n\n\"\n"),
+        out_selection: Selection::new(
+            [Range::point(2), Range::point(3), Range::point(4)]
+                .into_iter()
+                .collect(),
+            0,
+        ),
+    })
     .await?;
 
     Ok(())
@@ -189,14 +202,12 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
     // `insert_newline` continues a single line comment
     test((
         indoc! {"\
-            // Hello world!#[|
-            ]#
+            // Hello world!#[|]#
             "},
         ":lang rust<ret>i<ret>",
         indoc! {"\
             // Hello world!
-            // #[|
-            ]#
+            // #[|]#
             "},
     ))
     .await?;
@@ -205,28 +216,24 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
     // doesn't define comment token.
     test((
         indoc! {"\
-            // Hello world!#[|
-            ]#
+            // Hello world!#[|]#
             "},
         ":lang go<ret>i<ret>",
         indoc! {"\
             // Hello world!
-            // #[|
-            ]#
+            // #[|]#
             "},
     ))
     .await?;
 
     test((
         indoc! {"\
-            //go:generate echo hello#[|
-            ]#
+            //go:generate echo hello#[|]#
             "},
         ":lang go<ret>i<ret>",
         indoc! {"\
             //go:generate echo hello
-            // #[|
-            ]#
+            // #[|]#
             "},
     ))
     .await?;
@@ -235,12 +242,11 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
     // are entering insert-mode with `I`.)
     test((
         indoc! {"\
-            // Hello world!#[|
-            ]#
+            // Hello world!#[|]#
             "},
         ":lang rust<ret>I<ret>",
         indoc! {"\
-            \n#[/|]#/ Hello world!
+            \n#[|]#// Hello world!
             "},
     ))
     .await?;
@@ -250,15 +256,13 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
     test((
         indoc! {"\
             // Hello world!
-            // #[|
-            ]#
+            // #[|]#
             "},
         ":lang rust<ret>i<ret>",
         indoc! {"\
             // Hello world!
             //
-            // #[|
-            ]#
+            // #[|]#
             "},
     ))
     .await?;
@@ -273,7 +277,7 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
         ":lang rust<ret>i<ret>",
         indoc! {"\
             //·hello
-            //·#[|·]#····world
+            //·#[|]#·····world
             "}
         .replace('·', " "),
     ))
@@ -294,18 +298,60 @@ async fn insert_newline_continue_line_comment() -> anyhow::Result<()> {
         indoc! {"\
             ///·Docs
             ///
-            ///·#[|·]#
+            ///·#[|]#·
             pub·struct·A;
 
             ///·Docs
             ///
-            ///·#(|·)#
+            ///·#(|)#·
             pub·struct·B;
             "}
         .replace('·', " "),
     ))
     .await?;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_comment_only_in_comments() -> anyhow::Result<()> {
+    // A shebang isn't a comment leader.
+    test((
+        "#!/bin/sh#[|]#\n",
+        ":lang bash<ret>i<ret>",
+        "#!/bin/sh\n#[|]#\n",
+    ))
+    .await?;
+
+    // Nor is a comment token inside a string.
+    test((
+        "s = \"\"\"\n# Title#[|]#\n\"\"\"\n",
+        ":lang python<ret>i<ret>",
+        "s = \"\"\"\n# Title\n#[|]#\n\"\"\"\n",
+    ))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_lines_continue_comments_in_injected_language() -> anyhow::Result<()> {
+    for (key, expected) in [
+        ("o", "<script>\n// hi\n// \n</script>"),
+        ("O", "<script>\n// \n// hi\n</script>"),
+    ] {
+        test_key_sequence(
+            &mut AppBuilder::new()
+                .with_file("foo.html", None)
+                .with_input_text("<script>\n// h#[|]#i\n</script>")
+                .build()?,
+            Some(key),
+            Some(&|app| {
+                let (_, doc) = view::current_ref!(app.editor);
+                assert_eq!(doc.text().to_string(), expected);
+            }),
+            false,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -317,7 +363,7 @@ async fn test_open_above() -> anyhow::Result<()> {
         indoc! {"Mitos #[is|]# cool"},
         ":lang markdown<ret>O",
         indoc! {"\
-            #[\n|]#
+            #[|]#
             Mitos is cool
         "},
     ))
@@ -331,7 +377,7 @@ async fn test_open_above() -> anyhow::Result<()> {
         .replace('·', " "),
         ":lang markdown<ret>Oa",
         indoc! {"\
-            ··a#[\n|]#
+            ··a#[|]#
             ··This line has 2 spaces in front of it
         "}
         .replace('·', " "),
@@ -347,7 +393,7 @@ async fn test_open_above() -> anyhow::Result<()> {
         ":lang markdown<ret>Oarch",
         indoc! {"\
             I use
-            arch#[\n|]#
+            arch#[|]#
             btw.
         "},
     ))
@@ -363,7 +409,7 @@ async fn test_open_above() -> anyhow::Result<()> {
         ":lang markdown<ret>Omitos",
         indoc! {"\
             I use
-            ····mitos#[\n|]#
+            ····mitos#[|]#
             ····btw.
         "}
         .replace("·", " "),
@@ -382,11 +428,11 @@ async fn test_open_above_with_multiple_cursors() -> anyhow::Result<()> {
             #(c|)#ool"},
         "O",
         indoc! {
-            "#[\n|]#
+            "#[|]#
             Mitos
-            #(\n|)#
+            #(|)#
             is
-            #(\n|)#
+            #(|)#
             cool
             "
         },
@@ -401,11 +447,11 @@ async fn test_open_above_with_multiple_cursors() -> anyhow::Result<()> {
         .replace("·", " "),
         ":indent-style 4<ret>O",
         indoc! {
-            "····#[\n|]#
+            "····#[|]#
             ····Mitos
-            ····#(\n|)#
+            ····#(|)#
             ····is
-            ····#(\n|)#
+            ····#(|)#
             ····cool
             "
         }
@@ -423,9 +469,9 @@ async fn test_open_above_with_multiple_cursors() -> anyhow::Result<()> {
             }"},
         ":lang rust<ret>O",
         indoc! {"fn main() {
-                // #[\n|]#
+                // #[|]#
                 // VIP comment
-                #(\n|)#
+                #(|)#
                 let yes = false;
             }"},
     ))
@@ -443,11 +489,11 @@ async fn test_open_below_with_multiple_cursors() -> anyhow::Result<()> {
             #(c|)#ool"},
         "o",
         indoc! {"Mitos
-            #[\n|]#
+            #[|]#
             is
-            #(\n|)#
+            #(|)#
             cool
-            #(\n|)#
+            #(|)#
             "
         },
     ))
@@ -462,11 +508,11 @@ async fn test_open_below_with_multiple_cursors() -> anyhow::Result<()> {
         ":indent-style 4<ret>o",
         indoc! {
             "····Mitos
-            ····#[\n|]#
+            ····#[|]#
             ····is
-            ····#(\n|)#
+            ····#(|)#
             ····cool
-            ····#(\n|)#
+            ····#(|)#
             "
         }
         .replace("·", " "),
@@ -484,9 +530,9 @@ async fn test_open_below_with_multiple_cursors() -> anyhow::Result<()> {
         ":lang rust<ret>o",
         indoc! {"fn main() {
                 // VIP comment
-                // #[\n|]#
+                // #[|]#
                 let yes = false;
-                #(\n|)#
+                #(|)#
             }"},
     ))
     .await?;
@@ -505,7 +551,7 @@ async fn test_open_below_with_multiple_cursors() -> anyhow::Result<()> {
             package main
 
             // VIP comment
-            // #[\n|]#
+            // #[|]#
             func main() {}
         "},
     ))
@@ -522,7 +568,7 @@ async fn test_open_above_with_comments() -> anyhow::Result<()> {
         indoc! {"// a commen#[t|]#"},
         ":lang rust<ret>O",
         indoc! {"\
-            // #[\n|]#
+            // #[|]#
             // a comment
         "},
     ))
@@ -533,7 +579,7 @@ async fn test_open_above_with_comments() -> anyhow::Result<()> {
         indoc! {"····// a comm#[e|]#nt"}.replace("·", " "),
         ":lang rust<ret>O",
         indoc! {"\
-            ····// #[\n|]#
+            ····// #[|]#
             ····// a comment
         "}
         .replace("·", " "),
@@ -549,7 +595,7 @@ async fn test_open_above_with_comments() -> anyhow::Result<()> {
         ":lang rust<ret>O",
         indoc! {"\
             fn main() { }
-            // #[\n|]#
+            // #[|]#
             // yeetus deletus
         "},
     ))
@@ -565,7 +611,7 @@ async fn test_open_above_with_comments() -> anyhow::Result<()> {
         ":lang rust<ret>O",
         indoc! {"\
             fn main() { }
-            ····// #[\n|]#
+            ····// #[|]#
             ····// yeetus deletus
         "}
         .replace("·", " "),
@@ -588,8 +634,8 @@ async fn try_restore_indent() -> anyhow::Result<()> {
         ":lang rust<ret>o<esc>",
         indoc! {"\
         if true {
-        #[
-        |]#}
+        #[|]#
+        }
         "},
     ))
     .await?;
@@ -617,14 +663,14 @@ async fn cancelled_insert_prefix_replays_text_and_escape_keeps_insert_mode() -> 
     // An invalid suffix inserts every pending character in order.
     test_with_config(
         AppBuilder::new().with_config(config.clone()),
-        ("#[|]#", "igjx<esc>", "gjx#[|\n]#\n"),
+        ("#[|]#", "igjx<esc>", "gjx#[|]#\n"),
     )
     .await?;
 
     // Escape replays the prefix without leaving insert mode; the next key is typed.
     test_with_config(
         AppBuilder::new().with_config(config),
-        ("#[|]#", "igj<esc>x<esc>", "gjx#[|\n]#\n"),
+        ("#[|]#", "igj<esc>x<esc>", "gjx#[|]#\n"),
     )
     .await?;
     Ok(())
@@ -650,7 +696,7 @@ async fn test_jump_undo_redo() -> anyhow::Result<()> {
     // Undo
     test_with_config(
         AppBuilder::new().with_config(config.clone()),
-        ("#[|]#", "iworld<C-i>Hello, <esc>u", "#[w|]#orld"),
+        ("#[|]#", "iworld<C-i>Hello, <esc>u", "#[|]#world"),
     )
     .await?;
 
@@ -660,7 +706,7 @@ async fn test_jump_undo_redo() -> anyhow::Result<()> {
         (
             "#[|]#",
             "iworld<C-i>Hello, <esc>ui<C-o><esc>U",
-            "Hello, #[w|]#orld",
+            "Hello, #[|]#world",
         ),
     )
     .await?;
@@ -674,28 +720,28 @@ async fn test_indent_with_spaces() -> anyhow::Result<()> {
         (
             indoc! {"\
                 SELECT *
-                  #[|FROM table]#
-                 #(|WHERE condition)#
+                  #[|]#FROM table
+                 #(|)#WHERE condition
             "},
             "i<tab>",
             indoc! {"\
                 SELECT *
-                    #[|FROM table]#
-                    #(|WHERE condition)#
+                    #[|]#FROM table
+                    #(|)#WHERE condition
             "},
         ),
         // in the middle of line
         (
             indoc! {"\
-                SELECT #[*|]#
-                FROM #(table|)#
-                WHERE #(condition|)#
+                SELECT #[|]#*
+                FROM #(|)#table
+                WHERE #(|)#condition
             "},
             "i<S-tab>",
             indoc! {"\
-                SELECT  #[|*]#
-                FROM    #(|table)#
-                WHERE   #(|condition)#
+                SELECT  #[|]#*
+                FROM    #(|)#table
+                WHERE   #(|)#condition
             "},
         ),
         // indentation in normal mode
@@ -801,16 +847,16 @@ async fn counted_insert_repetition_preserves_the_recording_for_later_dots() -> a
 async fn newline_between_pairs_preserves_closing_indent() -> anyhow::Result<()> {
     for heuristic in ["hybrid", "tree-sitter"] {
         for (language, input, expected) in [
-            ("rust", "fn main() {#[|}]#\n", "fn main() {\n    #[|\n]#}\n"),
+            ("rust", "fn main() {#[|}]#\n", "fn main() {\n    #[|]#\n}\n"),
             (
                 "rust",
                 "fn main() {\n    let items = [#[|]]#;\n}\n",
-                "fn main() {\n    let items = [\n        #[|\n]#    ];\n}\n",
+                "fn main() {\n    let items = [\n        #[|]#\n    ];\n}\n",
             ),
             (
                 "kotlin",
                 "fun main() {\n    val items = listOf(#[|)]#\n}\n",
-                "fun main() {\n    val items = listOf(\n        #[|\n]#    )\n}\n",
+                "fun main() {\n    val items = listOf(\n        #[|]#\n    )\n}\n",
             ),
         ] {
             test((
@@ -832,7 +878,7 @@ async fn kotlin_else_newline() -> anyhow::Result<()> {
                 fun main() {
                     if (condition) {
                         yes()
-                    }#[|\n]#
+                    }#[|]#
                 }
             "},
             format!(":lang kotlin<ret>:set indent.heuristic {heuristic}<ret>i else {{<ret>"),
@@ -841,7 +887,7 @@ async fn kotlin_else_newline() -> anyhow::Result<()> {
                     if (condition) {
                         yes()
                     } else {
-                        #[|\n]#
+                        #[|]#
                     }
                 }
             "},
@@ -849,4 +895,28 @@ async fn kotlin_else_newline() -> anyhow::Result<()> {
         .await?;
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn append_at_line_end_after_autoindented_cursor_in_select_mode() -> anyhow::Result<()> {
+    let mut app = AppBuilder::new()
+        .with_input_text("fn f() {\n\n#[}|]#\n")
+        .build()?;
+    let (view, doc) = view::current!(app.editor);
+    let blank_line = Range::point(doc.text().line_to_char_idx(1));
+    let brace = doc.selection(view.id).primary();
+    doc.set_selection(
+        view.id,
+        Selection::new([blank_line, brace].into_iter().collect(), 1),
+    );
+    test_key_sequence(
+        &mut app,
+        Some(":lang rust<ret>vAZ<esc>"),
+        Some(&|app| {
+            let text = view::doc!(app.editor).text().to_string();
+            assert_eq!(text, "fn f() {\n    Z\n}Z\n");
+        }),
+        false,
+    )
+    .await
 }

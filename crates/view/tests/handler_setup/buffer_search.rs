@@ -74,11 +74,11 @@ async fn statistics_are_optional_and_reused_across_recompiled_queries_and_counte
     assert_eq!(
         position(&fixture),
         Some(Position {
-            current: Count::Exact(3),
+            current: Count::Exact(2),
             total: Count::Exact(3)
         })
     );
-    search(&mut fixture, "one", 100)?;
+    search(&mut fixture, "one", 101)?;
     assert_eq!(
         position(&fixture),
         Some(Position {
@@ -266,14 +266,14 @@ async fn shared_search_counts_matches_and_preserves_other_splits() -> anyhow::Re
             highlight.clone(),
             Movement::Move,
             Direction::Forward,
-            2,
+            3,
             false
         ),
         SearchOutcome::Found { wrapped: false }
     );
     let (view, doc) = current_ref!(fixture.editor);
     assert_eq!(doc.selection(view.id).primary(), Range::new(8, 11));
-    assert_eq!(doc.selection(other), &Selection::single(0, 1));
+    assert_eq!(doc.selection(other), &Selection::point(0));
     assert_eq!(
         fixture.editor.search_buffer(
             highlight.clone(),

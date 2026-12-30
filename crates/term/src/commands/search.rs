@@ -7,6 +7,7 @@ use crate::{
 use editor_core::{
     line_ending::line_end_char_index,
     movement::{Direction, Movement},
+    selection::effective_char_selection,
     LineEnding, RopeSlice, Selection,
 };
 use futures_util::FutureExt;
@@ -19,7 +20,7 @@ use view::{
     align_view,
     document::Mode,
     features::{
-        buffer_search::{Highlight, Query},
+        buffer_search::{Highlight, Query, SearchAction},
         workspace_search::{Request as SearchRequest, WorkspaceSearch},
     },
     quicklist::{QuicklistEntry, QuicklistPosition, QuicklistTarget},
@@ -58,13 +59,18 @@ fn searcher(cx: &mut Context, direction: Direction) {
                 }
                 PromptEvent::Abort => return,
             };
-            cx.editor
-                .search_buffer(highlight, movement, direction, 1, wrap_around);
+            cx.editor.search_buffer_with_action(
+                highlight,
+                SearchAction::Motion(movement),
+                direction,
+                1,
+                wrap_around,
+            );
         },
     );
 }
 
-fn search_next_or_prev_impl(cx: &mut Context, movement: Movement, direction: Direction) {
+fn search_next_or_prev_impl(cx: &mut Context, action: SearchAction, direction: Direction) {
     let count = cx.count();
     let register = cx
         .register
@@ -76,9 +82,9 @@ fn search_next_or_prev_impl(cx: &mut Context, movement: Movement, direction: Dir
         let is_crlf = doc!(cx.editor).line_ending == LineEnding::Crlf;
         match Query::new(&query, search_config.smart_case, is_crlf) {
             Ok(query) => {
-                if let view::editor::SearchOutcome::NotFound = cx.editor.search_buffer(
+                if let view::editor::SearchOutcome::NotFound = cx.editor.search_buffer_with_action(
                     Highlight::Committed(query),
-                    movement,
+                    action,
                     direction,
                     count,
                     wrap_around,
@@ -97,19 +103,23 @@ fn search_next_or_prev_impl(cx: &mut Context, movement: Movement, direction: Dir
 }
 
 pub(super) fn search_next(cx: &mut Context) {
-    search_next_or_prev_impl(cx, Movement::Move, Direction::Forward);
+    search_next_or_prev_impl(cx, SearchAction::Motion(Movement::Move), Direction::Forward);
 }
 
 pub(super) fn search_prev(cx: &mut Context) {
-    search_next_or_prev_impl(cx, Movement::Move, Direction::Backward);
+    search_next_or_prev_impl(
+        cx,
+        SearchAction::Motion(Movement::Move),
+        Direction::Backward,
+    );
 }
 
 pub(super) fn extend_search_next(cx: &mut Context) {
-    search_next_or_prev_impl(cx, Movement::Extend, Direction::Forward);
+    search_next_or_prev_impl(cx, SearchAction::Add, Direction::Forward);
 }
 
 pub(super) fn extend_search_prev(cx: &mut Context) {
-    search_next_or_prev_impl(cx, Movement::Extend, Direction::Backward);
+    search_next_or_prev_impl(cx, SearchAction::Add, Direction::Backward);
 }
 
 pub(super) fn search_selection(cx: &mut Context) {
@@ -125,11 +135,10 @@ fn search_selection_impl(cx: &mut Context, detect_word_boundaries: bool) {
     let (view, doc) = current!(cx.editor);
     let text = doc.text().slice(..);
 
-    let regex = editor_core::search::selection_pattern(
-        text,
-        doc.selection(view.id),
-        detect_word_boundaries,
-    );
+    let Some(operands) = effective_char_selection(text, doc.selection(view.id)) else {
+        return;
+    };
+    let regex = editor_core::search::selection_pattern(text, &operands, detect_word_boundaries);
 
     let msg = format!("register '{}' set to '{}'", register, regex);
     match cx.editor.registers.push(register, regex) {
@@ -440,12 +449,14 @@ pub(super) fn selection_for_global_search_match(
 
     let start = text.line_to_char_idx(start_line).checked_add(start_col)?;
     let end = text.line_to_char_idx(end_line).checked_add(end_col)?;
-    if start > line_end_char_index(&text, start_line) || end > line_end_char_index(&text, end_line)
+    if start > end
+        || start > line_end_char_index(&text, start_line)
+        || end > line_end_char_index(&text, end_line)
     {
         return None;
     }
 
-    Some(Selection::single(start, end).ensure_invariants(text))
+    Some(Selection::single(end, start).ensure_invariants(text))
 }
 
 #[cfg(test)]
@@ -517,6 +528,7 @@ mod tests {
             selection_for_global_search_match(text.slice(..), 0, start_col, 0, end_col).unwrap();
 
         assert_eq!(selection.primary().fragment(text.slice(..)), "search");
+        assert_eq!(selection.primary().head, start_col);
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ mod open;
 
 use std::sync::{Arc, Weak};
 
-use editor_core::{Selection, Uri};
+use editor_core::{Range, RopeSlice, Selection, Uri};
 use event::{cancelable_future, register_hook};
 use futures_util::{
     future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt, TryFutureExt,
@@ -304,10 +304,8 @@ fn select_highlights(
     highlights: Vec<lsp::DocumentHighlight>,
 ) {
     let doc = editor.document_mut(request.target.document_id()).unwrap();
-    let cursor = doc
-        .selection(request.target.view_id())
-        .primary()
-        .cursor(doc.text().slice(..));
+    let view = request.target.view_id();
+    let cursor = doc.selection(view).primary().head;
     let ranges: Vec<_> = highlights
         .into_iter()
         .filter_map(|highlight| {
@@ -317,14 +315,20 @@ fn select_highlights(
     if ranges.is_empty() {
         return;
     }
-    let primary = ranges
+    let primary = aligned_primary_index(doc.text().slice(..), &ranges, cursor);
+    if let Ok(selection) = Selection::try_new(ranges.into(), primary, doc.text().slice(..)) {
+        doc.set_selection(view, selection);
+    }
+}
+
+fn aligned_primary_index(text: RopeSlice, ranges: &[Range], cursor: usize) -> usize {
+    ranges
         .iter()
-        .rposition(|range| range.contains(cursor))
-        .unwrap_or(0);
-    doc.set_selection(
-        request.target.view_id(),
-        Selection::new(ranges.into(), primary),
-    );
+        .rposition(|range| {
+            let range = range.grapheme_aligned(text);
+            range.contains(cursor) || (range.is_empty() && range.head == cursor)
+        })
+        .unwrap_or(0)
 }
 
 /// Resolve at presentation time so queued results cannot navigate a newer editor state.
@@ -391,3 +395,6 @@ pub(crate) fn register_hooks(events: &event::EventHub) {
         Ok(())
     });
 }
+
+#[cfg(test)]
+mod edge_tests;

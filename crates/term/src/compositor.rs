@@ -34,7 +34,6 @@ pub struct InteractionState {
     pub selected_register: Option<char>,
     pub macro_recording: Option<(char, Vec<ui_core::input::KeyEvent>)>,
     pub macro_replaying: Vec<char>,
-    pub mouse_down_range: Option<editor_core::Range>,
 }
 
 /// Input held until a component's asynchronous action establishes its target.

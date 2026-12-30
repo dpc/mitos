@@ -273,7 +273,7 @@ impl ActiveSnippet {
         let transaction = Transaction::change_by_selection(doc, &selection, |range| {
             (range.from(), range.to(), Some(choices[next].clone()))
         });
-        let selection = selection.map(transaction.changes());
+        let selection = selection.map_no_normalize(transaction.changes());
         Some(transaction.with_selection(selection))
     }
 

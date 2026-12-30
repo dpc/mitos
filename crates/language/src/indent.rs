@@ -168,7 +168,7 @@ impl IndentQuery {
                         header_patterns.insert(pattern);
                     }
                     Some(other) => {
-                        return Err(format!("unknown scope (#set! scope \"{other}\")").into())
+                        return Err(format!("unknown scope (#set! scope \"{other}\")").into());
                     }
                     None => return Err("missing scope value (#set! scope ...)".into()),
                 };
@@ -389,7 +389,9 @@ fn query_indents<'a>(
                 IndentCaptureType::Align(RopeSlice::from(""))
             } else if capture == query.anchor_capture {
                 if anchor.is_some() {
-                    log::error!("Invalid indent query: Encountered more than one @anchor in the same match.")
+                    log::error!(
+                        "Invalid indent query: Encountered more than one @anchor in the same match."
+                    )
                 } else {
                     anchor = Some(&matched_node.node);
                 }
@@ -1177,12 +1179,10 @@ pub fn indent_for_newline(
 pub fn get_scopes<'a>(syntax: Option<&'a Syntax>, text: RopeSlice, pos: usize) -> Vec<&'a str> {
     let mut scopes = Vec::new();
     if let Some(syntax) = syntax {
-        let pos = text.char_to_byte_idx(pos) as u32;
-        let mut node = match syntax
-            .tree()
-            .root_node()
-            .descendant_for_byte_range(pos, pos)
-        {
+        let Ok(span) = editor_core::selection::byte_range_at_edge(text, pos) else {
+            return scopes;
+        };
+        let mut node = match syntax.descendant_for_byte_span(span) {
             Some(node) => node,
             None => return scopes,
         };

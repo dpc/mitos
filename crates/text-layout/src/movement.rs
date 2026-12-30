@@ -7,7 +7,7 @@ use crate::{
     visual_offset_from_block,
 };
 use editor_core::{
-    movement::{Direction, Movement},
+    movement::{DestinationMotion, Direction, Movement},
     Range, RopeSlice,
 };
 use stdx::rope::RopeExt as _;
@@ -92,6 +92,9 @@ pub fn move_vertically_visual(
     text_fmt: &TextFormat,
     annotations: &mut TextAnnotations,
 ) -> Range {
+    if count == 0 {
+        return range;
+    }
     if !text_fmt.soft_wrap {
         return move_vertically(slice, range, dir, count, behaviour, text_fmt, annotations);
     }
@@ -105,13 +108,14 @@ pub fn move_vertically_visual(
         .map_or(visual_pos.col as u32, |(_, col)| col);
 
     // Compute the new position.
-    let mut row_off = match dir {
-        Direction::Forward => count as isize,
-        Direction::Backward => -(count as isize),
+    let count = count.min(isize::MAX as usize) as isize;
+    let row_off = match dir {
+        Direction::Forward => count,
+        Direction::Backward => -count,
     };
 
     // Compute visual offset relative to block start to avoid trasversing the block twice
-    row_off += visual_pos.row as isize;
+    let row_off = row_off.saturating_add(visual_pos.row as isize);
     let (mut new_pos, virtual_rows) = char_idx_at_visual_offset(
         slice,
         block_off,
@@ -124,22 +128,13 @@ pub fn move_vertically_visual(
         // A collapsed label has one cursor anchor even when it wraps. Skip
         // its remaining rows rather than repeatedly selecting the same anchor
         // or stepping into the hidden document text.
-        new_pos = annotations
-            .conceal_at(new_pos)
-            .map_or(new_pos + 1, |fold| fold.range.end);
+        new_pos = annotations.conceal_at(new_pos).map_or_else(
+            || editor_core::graphemes::next_grapheme_boundary(slice, new_pos),
+            |fold| fold.range.end,
+        );
     }
 
-    // Special-case to avoid moving to the end of the last non-empty line.
-    if behaviour == Movement::Extend
-        && slice
-            .line(slice.char_to_line_idx(new_pos), stdx::rope::LINE_TYPE)
-            .len_chars()
-            == 0
-    {
-        return range;
-    }
-
-    let mut new_range = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
+    let mut new_range = DestinationMotion::Relocation.apply(range, new_pos, behaviour);
     new_range.old_visual_position = Some((0, new_col));
     new_range
 }
@@ -153,6 +148,9 @@ pub fn move_vertically(
     text_fmt: &TextFormat,
     annotations: &mut TextAnnotations,
 ) -> Range {
+    if count == 0 {
+        return range;
+    }
     annotations.clear_line_annotations();
     let pos = range.cursor(slice);
     let line_idx = slice.char_to_line_idx(annotations.checkpoint_anchor(slice, pos));
@@ -192,14 +190,7 @@ pub fn move_vertically(
         annotations,
     );
 
-    // Special-case to avoid moving to the end of the last non-empty line.
-    if behaviour == Movement::Extend
-        && slice.line(new_line_idx, stdx::rope::LINE_TYPE).len_chars() == 0
-    {
-        return range;
-    }
-
-    let mut new_range = range.put_cursor(slice, new_pos, behaviour == Movement::Extend);
+    let mut new_range = DestinationMotion::Relocation.apply(range, new_pos, behaviour);
     new_range.old_visual_position = Some((new_row, new_col));
     new_range
 }
@@ -281,6 +272,27 @@ mod tests {
     }
 
     #[test]
+    fn vertical_extension_reaches_the_empty_line_after_crlf() {
+        let text = Rope::from("a\r\n");
+        for soft_wrap in [false, true] {
+            let format = TextFormat {
+                soft_wrap,
+                ..TextFormat::default()
+            };
+            let range = move_vertically_visual(
+                text.slice(..),
+                Range::point(0),
+                Direction::Forward,
+                1,
+                Movement::Extend,
+                &format,
+                &mut TextAnnotations::default(),
+            );
+            assert_eq!((range.anchor, range.head), (0, 3));
+        }
+    }
+
+    #[test]
     fn vertical_moves_jumping_column() {
         let text = Rope::from(MULTILINE_SAMPLE);
         let slice = text.slice(..);
@@ -320,7 +332,9 @@ mod tests {
                 ),
             };
             assert_eq!(coords_at_pos(slice, range.head), coordinates.into());
-            assert_eq!(range.head, range.anchor);
+            if matches!(axis, Axis::V) {
+                assert_eq!(range.head, range.anchor);
+            }
         }
     }
 
@@ -363,7 +377,9 @@ mod tests {
                 ),
             };
             assert_eq!(coords_at_pos(slice, range.head), coordinates.into());
-            assert_eq!(range.head, range.anchor);
+            if matches!(axis, Axis::V) {
+                assert_eq!(range.head, range.anchor);
+            }
         }
     }
 }

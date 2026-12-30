@@ -12,7 +12,7 @@ mod paste;
 mod selection_contents;
 mod sort;
 pub use move_lines::{move_lines, MoveLinesDirection};
-pub use paste::{paste, paste_all, replace_selection_contents, PastePosition};
+pub use paste::{paste, paste_all, replace_selection_contents, PastePosition, PasteSelection};
 pub use selection_contents::{increment_selections, reflow_selections, replace_graphemes};
 pub use sort::{sort_selection_contents, SortMode, SortOptions};
 
@@ -203,7 +203,8 @@ pub fn reorder_selection_contents(
 ) -> Option<(Transaction, Selection)> {
     let text = doc.slice(..);
 
-    let mut ranges: Vec<_> = selection
+    let operands = crate::selection::effective_char_selection(text, selection)?;
+    let mut ranges: Vec<_> = operands
         .slices(text)
         .map(|fragment| fragment.chunks().collect())
         .collect();
@@ -214,12 +215,12 @@ pub fn reorder_selection_contents(
         ReorderStrategy::RotateForward => {
             ranges.rotate_right(rotate_by);
             // Like `usize::wrapping_add`, but provide a custom range from `0` to `ranges.len()`
-            (selection.primary_index() + ranges.len() + rotate_by) % ranges.len()
+            (operands.primary_index() + ranges.len() + rotate_by) % ranges.len()
         }
         ReorderStrategy::RotateBackward => {
             ranges.rotate_left(rotate_by);
             // Like `usize::wrapping_sub`, but provide a custom range from `0` to `ranges.len()`
-            (selection.primary_index() + ranges.len() - rotate_by) % ranges.len()
+            (operands.primary_index() + ranges.len() - rotate_by) % ranges.len()
         }
         ReorderStrategy::Reverse => {
             if rotate_by.is_multiple_of(2) {
@@ -229,23 +230,28 @@ pub fn reorder_selection_contents(
             }
             ranges.reverse();
             // -1 to turn 1-based len into 0-based index
-            (ranges.len() - 1) - selection.primary_index()
+            (ranges.len() - 1) - operands.primary_index()
         }
     };
 
     let transaction = Transaction::change(
         doc,
-        selection
+        operands
             .ranges()
             .iter()
             .zip(ranges)
             .map(|(range, fragment)| (range.from(), range.to(), Some(fragment))),
     );
 
-    Some((
-        transaction,
-        Selection::new(selection.ranges().into(), primary_index),
-    ))
+    // The only skipped range can be a final EOF point. Keep it primary
+    // if it was primary rather than rotating it into the active operands.
+    let mut result = selection
+        .clone()
+        .transform(|range| crate::selection::effective_char_range(text, range).unwrap_or(range));
+    if selection.primary_index() < operands.len() {
+        result.set_primary_index(primary_index);
+    }
+    Some((transaction, result))
 }
 
 fn selected_lines(doc: &Rope, selection: &Selection) -> Vec<usize> {
@@ -336,7 +342,7 @@ mod case_tests {
         let mut doc = Rope::from_str("ß İ!z");
         let selection = Selection::new(vec![Range::new(3, 0), Range::new(4, 5)].into(), 0);
         let transaction = switch_case(&doc, &selection);
-        let mapped = selection.map(transaction.changes());
+        let mapped = selection.map_no_normalize(transaction.changes());
         assert!(transaction.apply(&mut doc));
         assert_eq!(doc.to_string(), "SS i\u{307}!Z");
         assert_eq!(mapped.ranges(), &[Range::new(5, 0), Range::new(6, 7)]);

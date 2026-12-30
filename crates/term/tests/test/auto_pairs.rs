@@ -1,4 +1,4 @@
-use editor_core::{auto_pairs::DEFAULT_PAIRS, hashmap};
+use editor_core::{auto_pairs::DEFAULT_PAIRS, hashmap, Range};
 
 use super::*;
 
@@ -13,12 +13,35 @@ fn matching_pairs() -> impl Iterator<Item = &'static (char, char)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn injection_specific_pairs_use_the_final_injected_scalar() -> anyhow::Result<()> {
+    for (input, expected) in [
+        ("<div>x#[|]# </div>", "<div>x<> </div>"),
+        ("<script>x#[|]# </script>", "<script>x< </script>"),
+    ] {
+        test_key_sequence(
+            &mut AppBuilder::new()
+                .with_file("foo.html", None)
+                .with_input_text(input)
+                .build()?,
+            Some("i<lt>"),
+            Some(&|app| {
+                let (_, doc) = view::current_ref!(app.editor);
+                assert_eq!(doc.text().to_string(), expected);
+            }),
+            false,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn insert_basic() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            "#[\n|]#",
+            "#[|]#\n",
             format!("i{}", pair.0),
-            format!("{}#[|{}]#", pair.0, pair.1),
+            format!("{}#[|]#{}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -33,9 +56,9 @@ async fn insert_whitespace() -> anyhow::Result<()> {
         .filter(|pair| matches!(pair.0, '(' | '{'))
     {
         test((
-            format!("{}#[|{}]#", pair.0, pair.1),
+            format!("{}#[|]#{}", pair.0, pair.1),
             "i ",
-            format!("{} #[| ]#{}", pair.0, pair.1),
+            format!("{} #[|]# {}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -49,10 +72,10 @@ async fn insert_whitespace_multi() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    {open}#[|{close}]#
-                    {open}#(|{open})#{close}{close}
-                    {open}{open}#(|{close}{close})#
-                    foo#(|\n)#
+                    {open}#[|]#{close}
+                    {open}#(|)#{open}{close}{close}
+                    {open}{open}#(|)#{close}{close}
+                    foo#(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -60,14 +83,15 @@ async fn insert_whitespace_multi() -> anyhow::Result<()> {
             "i ",
             format!(
                 indoc! {"\
-                    {open} #[| ]#{close}
-                    {open} #(|{open})#{close}{close}
-                    {open}{open} #(| {close}{close})#
-                    foo #(|\n)#
+                    {open} #[|]# {close}
+                    {open} #(|)#{open}{close}{close}
+                    {open}{open} #(|)# {close}{close}
+                    foo #(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
             ),
+            LineFeedHandling::AsIs,
         ))
         .await?;
     }
@@ -81,10 +105,10 @@ async fn append_whitespace_multi() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    #[|{open}]#{close}
-                    #(|{open})#{open}{close}{close}
-                    #(|{open}{open})#{close}{close}
-                    #(|foo)#
+                    {open}#[|]#{close}
+                    {open}#(|)#{open}{close}{close}
+                    {open}{open}#(|)#{close}{close}
+                    foo#(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -92,10 +116,10 @@ async fn append_whitespace_multi() -> anyhow::Result<()> {
             "a ",
             format!(
                 indoc! {"\
-                    #[{open}  |]#{close}
-                    #({open} {open}|)#{close}{close}
-                    #({open}{open}  |)#{close}{close}
-                    #(foo \n|)#
+                    {open} #[|]# {close}
+                    {open} #(|)#{open}{close}{close}
+                    {open}{open} #(|)# {close}{close}
+                    foo #(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -113,9 +137,9 @@ async fn insert_whitespace_no_pair() -> anyhow::Result<()> {
         // sanity check - do not insert extra whitespace unless immediately
         // surrounded by a pair
         test((
-            format!("{} #[|{}]#", pair.0, pair.1),
+            format!("{} #[|]#{}", pair.0, pair.1),
             "i ",
-            format!("{}  #[|{}]#", pair.0, pair.1),
+            format!("{}  #[|]#{}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -129,9 +153,9 @@ async fn insert_whitespace_no_matching_pair() -> anyhow::Result<()> {
         // sanity check - verify whitespace does not insert unless both pairs
         // are matches, i.e. no two different openers
         test((
-            format!("{}#[|{}]#", pair.0, pair.0),
+            format!("{}#[|]#{}", pair.0, pair.0),
             "i ",
-            format!("{} #[|{}]#", pair.0, pair.0),
+            format!("{} #[|]#{}", pair.0, pair.0),
         ))
         .await?;
     }
@@ -159,9 +183,9 @@ async fn insert_configured_multi_byte_chars() -> anyhow::Result<()> {
         test_with_config(
             AppBuilder::new().with_config(config.clone()),
             (
-                format!("#[{}|]#", LINE_END),
+                format!("#[|]#{}", LINE_END),
                 format!("i{}", open),
-                format!("{}#[|{}]#{}", open, close, LINE_END),
+                format!("{}#[|]#{}{}", open, close, LINE_END),
                 LineFeedHandling::AsIs,
             ),
         )
@@ -170,9 +194,9 @@ async fn insert_configured_multi_byte_chars() -> anyhow::Result<()> {
         test_with_config(
             AppBuilder::new().with_config(config.clone()),
             (
-                format!("{}#[{}|]#{}", open, close, LINE_END),
+                format!("{}#[|]#{}{}", open, close, LINE_END),
                 format!("i{}", close),
-                format!("{}{}#[|{}]#", open, close, LINE_END),
+                format!("{}{}#[|]#{}", open, close, LINE_END),
                 LineFeedHandling::AsIs,
             ),
         )
@@ -186,9 +210,9 @@ async fn insert_configured_multi_byte_chars() -> anyhow::Result<()> {
 async fn insert_after_word() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("foo#[{}|]#", LINE_END),
+            format!("foo#[|]#{}", LINE_END),
             format!("i{}", pair.0),
-            format!("foo{}#[|{}]#{}", pair.0, pair.1, LINE_END),
+            format!("foo{}#[|]#{}{}", pair.0, pair.1, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -196,9 +220,9 @@ async fn insert_after_word() -> anyhow::Result<()> {
 
     for pair in matching_pairs() {
         test((
-            format!("foo#[{}|]#", LINE_END),
+            format!("foo#[|]#{}", LINE_END),
             format!("i{}", pair.0),
-            format!("foo{}#[|{}]#", pair.0, LINE_END),
+            format!("foo{}#[|]#{}", pair.0, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -211,9 +235,9 @@ async fn insert_after_word() -> anyhow::Result<()> {
 async fn insert_before_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("#[f|]#oo{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
             format!("i{}", pair.0),
-            format!("{}#[|f]#oo{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -226,9 +250,9 @@ async fn insert_before_word() -> anyhow::Result<()> {
 async fn insert_before_word_selection() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("#[foo|]#{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
             format!("i{}", pair.0),
-            format!("{}#[|foo]#{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -241,9 +265,9 @@ async fn insert_before_word_selection() -> anyhow::Result<()> {
 async fn insert_before_word_selection_trailing_word() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("foo#[ wor|]#{}", LINE_END),
+            format!("foo#[|]# wor{}", LINE_END),
             format!("i{}", pair.0),
-            format!("foo{}#[|{} wor]#{}", pair.0, pair.1, LINE_END),
+            format!("foo{}#[|]#{} wor{}", pair.0, pair.1, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -256,9 +280,9 @@ async fn insert_before_word_selection_trailing_word() -> anyhow::Result<()> {
 async fn insert_closer_selection_trailing_word() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("foo{}#[|{} wor]#{}", pair.0, pair.1, LINE_END),
+            format!("foo{}#[|]#{} wor{}", pair.0, pair.1, LINE_END),
             format!("i{}", pair.1),
-            format!("foo{}{}#[| wor]#{}", pair.0, pair.1, LINE_END),
+            format!("foo{}{}#[|]# wor{}", pair.0, pair.1, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -269,18 +293,16 @@ async fn insert_closer_selection_trailing_word() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn insert_before_eol() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
-        test((
-            format!("{0}#[{0}|]#", LINE_END),
-            format!("i{}", pair.0),
-            format!(
-                "{eol}{open}#[|{close}]#{eol}",
-                eol = LINE_END,
-                open = pair.0,
-                close = pair.1
-            ),
-            LineFeedHandling::AsIs,
-        ))
+        test(TestCase {
+            in_text: LINE_END.repeat(2),
+            in_selection: Selection::point(line_end_len),
+            in_keys: format!("i{}", pair.0),
+            out_text: format!("{}{}{}{}", LINE_END, pair.0, pair.1, LINE_END),
+            out_selection: Selection::point(line_end_len + 1),
+        })
         .await?;
     }
 
@@ -302,9 +324,9 @@ async fn insert_auto_pairs_disabled() -> anyhow::Result<()> {
                 ..helpers::test_config()
             }),
             (
-                format!("#[{}|]#", LINE_END),
+                format!("#[|]#{}", LINE_END),
                 format!("i{}", pair.0),
-                format!("{}#[|{}]#", pair.0, LINE_END),
+                format!("{}#[|]#{}", pair.0, LINE_END),
                 LineFeedHandling::AsIs,
             ),
         )
@@ -316,18 +338,36 @@ async fn insert_auto_pairs_disabled() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn insert_multi_range() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
-        test((
-            format!("#[{eol}|]##({eol}|)##({eol}|)#", eol = LINE_END),
-            format!("i{}", pair.0),
-            format!(
-                "{open}#[|{close}]#{eol}{open}#(|{close})#{eol}{open}#(|{close})#{eol}",
-                open = pair.0,
-                close = pair.1,
-                eol = LINE_END
+        let segment = format!("{}{}{}", pair.0, pair.1, LINE_END);
+        let segment_len = segment.chars().count();
+        test(TestCase {
+            in_text: LINE_END.repeat(3),
+            in_selection: Selection::new(
+                [
+                    Range::point(0),
+                    Range::point(line_end_len),
+                    Range::point(2 * line_end_len),
+                ]
+                .into_iter()
+                .collect(),
+                0,
             ),
-            LineFeedHandling::AsIs,
-        ))
+            in_keys: format!("i{}", pair.0),
+            out_text: segment.repeat(3),
+            out_selection: Selection::new(
+                [
+                    Range::point(1),
+                    Range::point(segment_len + 1),
+                    Range::point(2 * segment_len + 1),
+                ]
+                .into_iter()
+                .collect(),
+                0,
+            ),
+        })
         .await?;
     }
 
@@ -338,9 +378,9 @@ async fn insert_multi_range() -> anyhow::Result<()> {
 async fn insert_before_multi_code_point_graphemes() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("hello #[👨‍👩‍👧‍👦|]# goodbye{}", LINE_END),
+            format!("hello #[|]#👨‍👩‍👧‍👦 goodbye{}", LINE_END),
             format!("i{}", pair.1),
-            format!("hello {}#[|👨‍👩‍👧‍👦]# goodbye{}", pair.1, LINE_END),
+            format!("hello {}#[|]#👨‍👩‍👧‍👦 goodbye{}", pair.1, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -350,22 +390,24 @@ async fn insert_before_multi_code_point_graphemes() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn insert_at_end_of_document() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
         test(TestCase {
             in_text: String::from(LINE_END),
-            in_selection: Selection::single(LINE_END.len(), LINE_END.len()),
+            in_selection: Selection::point(line_end_len),
             in_keys: format!("i{}", pair.0),
             out_text: format!("{}{}{}", LINE_END, pair.0, pair.1),
-            out_selection: Selection::single(LINE_END.len() + 1, LINE_END.len() + 2),
+            out_selection: Selection::point(line_end_len + 1),
         })
         .await?;
 
         test(TestCase {
             in_text: format!("foo{}", LINE_END),
-            in_selection: Selection::single(3 + LINE_END.len(), 3 + LINE_END.len()),
+            in_selection: Selection::point(3 + line_end_len),
             in_keys: format!("i{}", pair.0),
             out_text: format!("foo{}{}{}", LINE_END, pair.0, pair.1),
-            out_selection: Selection::single(LINE_END.len() + 4, LINE_END.len() + 5),
+            out_selection: Selection::point(line_end_len + 4),
         })
         .await?;
     }
@@ -378,14 +420,14 @@ async fn insert_close_inside_pair() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "{open}#[{close}|]#{eol}",
+                "{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("i{}", pair.1),
             format!(
-                "{open}{close}#[|{eol}]#",
+                "{open}{close}#[|]#{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -403,14 +445,14 @@ async fn insert_close_inside_pair_multi() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "{open}#[{close}|]#{eol}{open}#({close}|)#{eol}{open}#({close}|)#{eol}",
+                "{open}#[|]#{close}{eol}{open}#(|)#{close}{eol}{open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("i{}", pair.1),
             format!(
-                "{open}{close}#[|{eol}]#{open}{close}#(|{eol})#{open}{close}#(|{eol})#",
+                "{open}{close}#[|]#{eol}{open}{close}#(|)#{eol}{open}{close}#(|)#{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -428,14 +470,14 @@ async fn insert_nested_open_inside_pair() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
             format!(
-                "{open}#[{close}|]#{eol}",
+                "{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("i{}", pair.0),
             format!(
-                "{open}{open}#[|{close}]#{close}{eol}",
+                "{open}{open}#[|]#{close}{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -458,14 +500,14 @@ async fn insert_nested_open_inside_pair_multi() -> anyhow::Result<()> {
 
             test((
                 format!(
-                    "{outer_open}#[{outer_close}|]#{eol}{outer_open}#({outer_close}|)#{eol}{outer_open}#({outer_close}|)#{eol}",
+                    "{outer_open}#[|]#{outer_close}{eol}{outer_open}#(|)#{outer_close}{eol}{outer_open}#(|)#{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     eol = LINE_END
                 ),
                 format!("i{}", inner_pair.0),
                 format!(
-                    "{outer_open}{inner_open}#[|{inner_close}]#{outer_close}{eol}{outer_open}{inner_open}#(|{inner_close})#{outer_close}{eol}{outer_open}{inner_open}#(|{inner_close})#{outer_close}{eol}",
+                    "{outer_open}{inner_open}#[|]#{inner_close}{outer_close}{eol}{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     inner_open = inner_pair.0,
@@ -485,10 +527,10 @@ async fn insert_nested_open_inside_pair_multi() -> anyhow::Result<()> {
 async fn append_basic() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("#[{}|]#", LINE_END),
+            format!("{}#[|]#", LINE_END),
             format!("a{}", pair.0),
             format!(
-                "#[{eol}{open}{close}|]#{eol}",
+                "{eol}{open}#[|]#{close}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -505,10 +547,10 @@ async fn append_basic() -> anyhow::Result<()> {
 async fn append_multi_range() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("#[ |]#{eol}#( |)#{eol}#( |)#{eol}", eol = LINE_END),
+            format!(" #[|]#{eol} #(|)#{eol} #(|)#{eol}", eol = LINE_END),
             format!("a{}", pair.0),
             format!(
-                "#[ {open}{close}|]#{eol}#( {open}{close}|)#{eol}#( {open}{close}|)#{eol}",
+                " {open}#[|]#{close}{eol} {open}#(|)#{close}{eol} {open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -526,14 +568,14 @@ async fn append_close_inside_pair() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "#[{open}|]#{close}{eol}",
+                "{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("a{}", pair.1),
             format!(
-                "#[{open}{close}{eol}|]#",
+                "{open}{close}#[|]#{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -551,14 +593,14 @@ async fn append_close_inside_pair_multi() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "#[{open}|]#{close}{eol}#({open}|)#{close}{eol}#({open}|)#{close}{eol}",
+                "{open}#[|]#{close}{eol}{open}#(|)#{close}{eol}{open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("a{}", pair.1),
             format!(
-                "#[{open}{close}{eol}|]##({open}{close}{eol}|)##({open}{close}{eol}|)#",
+                "{open}{close}#[|]#{eol}{open}{close}#(|)#{eol}{open}{close}#(|)#{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -575,10 +617,10 @@ async fn append_close_inside_pair_multi() -> anyhow::Result<()> {
 async fn append_end_of_word() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("fo#[o|]#{}", LINE_END),
+            format!("foo#[|]#{}", LINE_END),
             format!("a{}", pair.0),
             format!(
-                "fo#[o{open}{close}|]#{eol}",
+                "foo{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -595,9 +637,9 @@ async fn append_end_of_word() -> anyhow::Result<()> {
 async fn append_middle_of_word() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("#[wo|]#rd{}", LINE_END),
+            format!("wo#[|]#rd{}", LINE_END),
             format!("a{}", pair.1),
-            format!("#[wo{}r|]#d{}", pair.1, LINE_END),
+            format!("wo{}#[|]#rd{}", pair.1, LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -610,10 +652,10 @@ async fn append_middle_of_word() -> anyhow::Result<()> {
 async fn append_end_of_word_multi() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("fo#[o|]#{eol}fo#(o|)#{eol}fo#(o|)#{eol}", eol = LINE_END),
+            format!("foo#[|]#{eol}foo#(|)#{eol}foo#(|)#{eol}", eol = LINE_END),
             format!("a{}", pair.0),
             format!(
-                "fo#[o{open}{close}|]#{eol}fo#(o{open}{close}|)#{eol}fo#(o{open}{close}|)#{eol}",
+                "foo{open}#[|]#{close}{eol}foo{open}#(|)#{close}{eol}foo{open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -631,14 +673,14 @@ async fn append_inside_nested_pair() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
             format!(
-                "f#[oo{open}|]#{close}{eol}",
+                "foo{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             format!("a{}", pair.0),
             format!(
-                "f#[oo{open}{open}{close}|]#{close}{eol}",
+                "foo{open}{open}#[|]#{close}{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -661,14 +703,14 @@ async fn append_inside_nested_pair_multi() -> anyhow::Result<()> {
 
             test((
                 format!(
-                    "f#[oo{outer_open}|]#{outer_close}{eol}f#(oo{outer_open}|)#{outer_close}{eol}f#(oo{outer_open}|)#{outer_close}{eol}",
+                    "foo{outer_open}#[|]#{outer_close}{eol}foo{outer_open}#(|)#{outer_close}{eol}foo{outer_open}#(|)#{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     eol = LINE_END
                 ),
                 format!("a{}", inner_pair.0),
                 format!(
-                    "f#[oo{outer_open}{inner_open}{inner_close}|]#{outer_close}{eol}f#(oo{outer_open}{inner_open}{inner_close}|)#{outer_close}{eol}f#(oo{outer_open}{inner_open}{inner_close}|)#{outer_close}{eol}",
+                    "foo{outer_open}{inner_open}#[|]#{inner_close}{outer_close}{eol}foo{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}foo{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     inner_open = inner_pair.0,
@@ -688,9 +730,9 @@ async fn append_inside_nested_pair_multi() -> anyhow::Result<()> {
 async fn delete_basic() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("{}#[|{}]#{}", pair.0, pair.1, LINE_END),
+            format!("{}#[|]#{}{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("#[|{}]#", LINE_END),
+            format!("#[|]#{}", LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -705,19 +747,20 @@ async fn delete_multi() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    {open}#[|{close}]#
-                    {open}#(|{close})#
-                    {open}#(|{close})#
+                    {open}#[|]#{close}
+                    {open}#(|)#{close}
+                    {open}#(|)#{close}
                 "},
                 open = pair.0,
                 close = pair.1,
             ),
             "i<backspace>",
             indoc! {"\
-                #[|\n]#
-                #(|\n)#
-                #(|\n)#
+                #[|]#
+                #(|)#
+                #(|)#
             "},
+            LineFeedHandling::AsIs,
         ))
         .await?;
     }
@@ -729,9 +772,9 @@ async fn delete_multi() -> anyhow::Result<()> {
 async fn delete_whitespace() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("{} #[| ]#{}", pair.0, pair.1),
+            format!("{} #[|]# {}", pair.0, pair.1),
             "i<backspace>",
-            format!("{}#[|{}]#", pair.0, pair.1),
+            format!("{}#[|]#{}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -743,9 +786,9 @@ async fn delete_whitespace() -> anyhow::Result<()> {
 async fn delete_whitespace_after_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("foo{} #[| ]#{}", pair.0, pair.1),
+            format!("foo{} #[|]# {}", pair.0, pair.1),
             "i<backspace>",
-            format!("foo{}#[|{}]#", pair.0, pair.1),
+            format!("foo{}#[|]#{}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -759,10 +802,10 @@ async fn delete_whitespace_multi() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    {open} #[| ]#{close}
-                    {open} #(|{open})#{close}{close}
-                    {open}{open} #(| {close}{close})#
-                    foo #(|\n)#
+                    {open} #[|]# {close}
+                    {open} #(|)#{open}{close}{close}
+                    {open}{open} #(|)# {close}{close}
+                    foo #(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -770,14 +813,15 @@ async fn delete_whitespace_multi() -> anyhow::Result<()> {
             "i<backspace>",
             format!(
                 indoc! {"\
-                    {open}#[|{close}]#
-                    {open}#(|{open})#{close}{close}
-                    {open}{open}#(|{close}{close})#
-                    foo#(|\n)#
+                    {open}#[|]#{close}
+                    {open}#(|)#{open}{close}{close}
+                    {open}{open}#(|)#{close}{close}
+                    foo#(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
             ),
+            LineFeedHandling::AsIs,
         ))
         .await?;
     }
@@ -791,10 +835,10 @@ async fn delete_append_whitespace_multi() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    #[{open} |]# {close}
-                    #({open} |)#{open}{close}{close}
-                    #({open}{open} |)# {close}{close}
-                    #(foo |)#
+                    {open} #[|]# {close}
+                    {open} #(|)#{open}{close}{close}
+                    {open}{open} #(|)# {close}{close}
+                    foo #(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -802,10 +846,10 @@ async fn delete_append_whitespace_multi() -> anyhow::Result<()> {
             "a<backspace>",
             format!(
                 indoc! {"\
-                    #[{open}{close}|]#
-                    #({open}{open}|)#{close}{close}
-                    #({open}{open}{close}|)#{close}
-                    #(foo\n|)#
+                    {open}#[|]#{close}
+                    {open}#(|)#{open}{close}{close}
+                    {open}{open}#(|)#{close}{close}
+                    foo#(|)#
                 "},
                 open = pair.0,
                 close = pair.1,
@@ -821,9 +865,9 @@ async fn delete_append_whitespace_multi() -> anyhow::Result<()> {
 async fn delete_whitespace_no_pair() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("{}  #[|{}]#", pair.0, pair.1),
+            format!("{}  #[|]#{}", pair.0, pair.1),
             "i<backspace>",
-            format!("{} #[|{}]#", pair.0, pair.1),
+            format!("{} #[|]#{}", pair.0, pair.1),
         ))
         .await?;
     }
@@ -835,9 +879,9 @@ async fn delete_whitespace_no_pair() -> anyhow::Result<()> {
 async fn delete_whitespace_no_matching_pair() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            format!("{} #[|{}]#", pair.0, pair.0),
+            format!("{} #[|]#{}", pair.0, pair.0),
             "i<backspace>",
-            format!("{}#[|{}]#", pair.0, pair.0),
+            format!("{}#[|]#{}", pair.0, pair.0),
         ))
         .await?;
     }
@@ -865,9 +909,9 @@ async fn delete_configured_multi_byte_chars() -> anyhow::Result<()> {
         test_with_config(
             AppBuilder::new().with_config(config.clone()),
             (
-                format!("{}#[|{}]#{}", open, close, LINE_END),
+                format!("{}#[|]#{}{}", open, close, LINE_END),
                 "i<backspace>",
-                format!("#[|{}]#", LINE_END),
+                format!("#[|]#{}", LINE_END),
                 LineFeedHandling::AsIs,
             ),
         )
@@ -881,9 +925,9 @@ async fn delete_configured_multi_byte_chars() -> anyhow::Result<()> {
 async fn delete_after_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            &format!("foo{}#[|{}]#", pair.0, pair.1),
+            &format!("foo{}#[|]#{}", pair.0, pair.1),
             "i<backspace>",
-            "foo#[|\n]#",
+            "foo#[|]#\n",
         ))
         .await?;
     }
@@ -895,9 +939,9 @@ async fn delete_after_word() -> anyhow::Result<()> {
 async fn insert_then_delete() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            "#[\n|]#\n",
+            "#[|]#\n\n",
             format!("ofoo{}<backspace>", pair.0),
-            "\nfoo#[\n|]#\n",
+            "\nfoo#[|]#\n\n",
         ))
         .await?;
     }
@@ -909,9 +953,9 @@ async fn insert_then_delete() -> anyhow::Result<()> {
 async fn insert_then_delete_whitespace() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            "foo#[\n|]#",
+            "foo#[|]#\n",
             format!("i{}<space><backspace><backspace>", pair.0),
-            "foo#[|\n]#",
+            "foo#[|]#\n",
         ))
         .await?;
     }
@@ -924,16 +968,17 @@ async fn insert_then_delete_multi() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
             indoc! {"\
-                through a day#[\n|]#
-                in and out of weeks#(\n|)#
-                over a year#(\n|)#
+                through a day#[|]#
+                in and out of weeks#(|)#
+                over a year#(|)#
             "},
             format!("i{}<space><backspace><backspace>", pair.0),
             indoc! {"\
-                through a day#[|\n]#
-                in and out of weeks#(|\n)#
-                over a year#(|\n)#
+                through a day#[|]#
+                in and out of weeks#(|)#
+                over a year#(|)#
             "},
+            LineFeedHandling::AsIs,
         ))
         .await?;
     }
@@ -945,9 +990,9 @@ async fn insert_then_delete_multi() -> anyhow::Result<()> {
 async fn append_then_delete() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
-            "fo#[o|]#",
+            "foo#[|]#",
             format!("a{}<space><backspace><backspace>", pair.0),
-            "fo#[o\n|]#",
+            "foo#[|]#\n",
         ))
         .await?;
     }
@@ -960,15 +1005,15 @@ async fn append_then_delete_multi() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
             indoc! {"\
-                #[through a day|]#
-                #(in and out of weeks|)#
-                #(over a year|)#
+                through a day#[|]#
+                in and out of weeks#(|)#
+                over a year#(|)#
             "},
             format!("a{}<space><backspace><backspace>", pair.0),
             indoc! {"\
-                #[through a day\n|]#
-                #(in and out of weeks\n|)#
-                #(over a year\n|)#
+                through a day#[|]#
+                in and out of weeks#(|)#
+                over a year#(|)#
             "},
         ))
         .await?;
@@ -982,25 +1027,25 @@ async fn delete_before_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         // sanity check unclosed pair delete
         test((
-            format!("{}#[|f]#oo{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
             "i<backspace>",
-            format!("#[|f]#oo{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
         ))
         .await?;
 
         // deleting the closing pair should NOT delete the whole pair
         test((
-            format!("{}{}#[|f]#oo{}", pair.0, pair.1, LINE_END),
+            format!("{}{}#[|]#foo{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("{}#[|f]#oo{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
         ))
         .await?;
 
         // deleting whole pair before word
         test((
-            format!("{}#[|{}]#foo{}", pair.0, pair.1, LINE_END),
+            format!("{}#[|]#{}foo{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("#[|f]#oo{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
         ))
         .await?;
     }
@@ -1013,25 +1058,25 @@ async fn delete_before_word_selection() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         // sanity check unclosed pair delete
         test((
-            format!("{}#[|foo]#{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
             "i<backspace>",
-            format!("#[|foo]#{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
         ))
         .await?;
 
         // deleting the closing pair should NOT delete the whole pair
         test((
-            format!("{}{}#[|foo]#{}", pair.0, pair.1, LINE_END),
+            format!("{}{}#[|]#foo{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("{}#[|foo]#{}", pair.0, LINE_END),
+            format!("{}#[|]#foo{}", pair.0, LINE_END),
         ))
         .await?;
 
         // deleting whole pair before word
         test((
-            format!("{}#[|{}foo]#{}", pair.0, pair.1, LINE_END),
+            format!("{}#[|]#{}foo{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("#[|foo]#{}", LINE_END),
+            format!("#[|]#foo{}", LINE_END),
         ))
         .await?;
     }
@@ -1043,9 +1088,9 @@ async fn delete_before_word_selection() -> anyhow::Result<()> {
 async fn delete_before_word_selection_trailing_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("foo{}#[|{} wor]#{}", pair.0, pair.1, LINE_END),
+            format!("foo{}#[|]#{} wor{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("foo#[| wor]#{}", LINE_END),
+            format!("foo#[|]# wor{}", LINE_END),
         ))
         .await?;
     }
@@ -1055,18 +1100,16 @@ async fn delete_before_word_selection_trailing_word() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delete_before_eol() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
-        test((
-            format!(
-                "{eol}{open}#[|{close}]#{eol}",
-                eol = LINE_END,
-                open = pair.0,
-                close = pair.1
-            ),
-            "i<backspace>",
-            format!("{0}#[|{0}]#", LINE_END),
-            LineFeedHandling::AsIs,
-        ))
+        test(TestCase {
+            in_text: format!("{}{}{}{}", LINE_END, pair.0, pair.1, LINE_END),
+            in_selection: Selection::point(line_end_len + 1),
+            in_keys: String::from("i<backspace>"),
+            out_text: LINE_END.repeat(2),
+            out_selection: Selection::point(line_end_len),
+        })
         .await?;
     }
 
@@ -1088,9 +1131,9 @@ async fn delete_auto_pairs_disabled() -> anyhow::Result<()> {
                 ..helpers::test_config()
             }),
             (
-                format!("{}#[|{}]#{}", pair.0, pair.1, LINE_END),
+                format!("{}#[|]#{}{}", pair.0, pair.1, LINE_END),
                 "i<backspace>",
-                format!("#[|{}]#{}", pair.1, LINE_END),
+                format!("#[|]#{}{}", pair.1, LINE_END),
             ),
         )
         .await?;
@@ -1103,30 +1146,30 @@ async fn delete_auto_pairs_disabled() -> anyhow::Result<()> {
 async fn delete_before_multi_code_point_graphemes() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
-            format!("hello {}#[|👨‍👩‍👧‍👦]# goodbye{}", pair.1, LINE_END),
+            format!("hello {}#[|]#👨‍👩‍👧‍👦 goodbye{}", pair.1, LINE_END),
             "i<backspace>",
-            format!("hello #[|👨‍👩‍👧‍👦]# goodbye{}", LINE_END),
+            format!("hello #[|]#👨‍👩‍👧‍👦 goodbye{}", LINE_END),
         ))
         .await?;
 
         test((
-            format!("hello {}{}#[|👨‍👩‍👧‍👦]# goodbye{}", pair.0, pair.1, LINE_END),
+            format!("hello {}{}#[|]#👨‍👩‍👧‍👦 goodbye{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("hello {}#[|👨‍👩‍👧‍👦]# goodbye{}", pair.0, LINE_END),
+            format!("hello {}#[|]#👨‍👩‍👧‍👦 goodbye{}", pair.0, LINE_END),
         ))
         .await?;
 
         test((
-            format!("hello {}#[|{}]#👨‍👩‍👧‍👦 goodbye{}", pair.0, pair.1, LINE_END),
+            format!("hello {}#[|]#{}👨‍👩‍👧‍👦 goodbye{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("hello #[|👨‍👩‍👧‍👦]# goodbye{}", LINE_END),
+            format!("hello #[|]#👨‍👩‍👧‍👦 goodbye{}", LINE_END),
         ))
         .await?;
 
         test((
-            format!("hello {}#[|{}👨‍👩‍👧‍👦]# goodbye{}", pair.0, pair.1, LINE_END),
+            format!("hello {}#[|]#{}👨‍👩‍👧‍👦 goodbye{}", pair.0, pair.1, LINE_END),
             "i<backspace>",
-            format!("hello #[|👨‍👩‍👧‍👦]# goodbye{}", LINE_END),
+            format!("hello #[|]#👨‍👩‍👧‍👦 goodbye{}", LINE_END),
         ))
         .await?;
     }
@@ -1135,22 +1178,24 @@ async fn delete_before_multi_code_point_graphemes() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delete_at_end_of_document() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
         test(TestCase {
             in_text: format!("{}{}{}", LINE_END, pair.0, pair.1),
-            in_selection: Selection::single(LINE_END.len() + 1, LINE_END.len() + 2),
+            in_selection: Selection::point(line_end_len + 1),
             in_keys: String::from("i<backspace>"),
             out_text: String::from(LINE_END),
-            out_selection: Selection::single(LINE_END.len(), LINE_END.len()),
+            out_selection: Selection::point(line_end_len),
         })
         .await?;
 
         test(TestCase {
             in_text: format!("foo{}{}{}", LINE_END, pair.0, pair.1),
-            in_selection: Selection::single(LINE_END.len() + 4, LINE_END.len() + 5),
+            in_selection: Selection::point(line_end_len + 4),
             in_keys: String::from("i<backspace>"),
             out_text: format!("foo{}", LINE_END),
-            out_selection: Selection::single(3 + LINE_END.len(), 3 + LINE_END.len()),
+            out_selection: Selection::point(3 + line_end_len),
         })
         .await?;
     }
@@ -1163,14 +1208,14 @@ async fn delete_nested_open_inside_pair() -> anyhow::Result<()> {
     for pair in differing_pairs() {
         test((
             format!(
-                "{open}{open}#[|{close}]#{close}{eol}",
+                "{open}{open}#[|]#{close}{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             "i<backspace>",
             format!(
-                "{open}#[|{close}]#{eol}",
+                "{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -1192,7 +1237,7 @@ async fn delete_nested_open_inside_pair_multi() -> anyhow::Result<()> {
 
             test((
                 format!(
-                    "{outer_open}{inner_open}#[|{inner_close}]#{outer_close}{eol}{outer_open}{inner_open}#(|{inner_close})#{outer_close}{eol}{outer_open}{inner_open}#(|{inner_close})#{outer_close}{eol}",
+                    "{outer_open}{inner_open}#[|]#{inner_close}{outer_close}{eol}{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     inner_open = inner_pair.0,
@@ -1201,7 +1246,7 @@ async fn delete_nested_open_inside_pair_multi() -> anyhow::Result<()> {
                 ),
                 "i<backspace>",
                 format!(
-                    "{outer_open}#[|{outer_close}]#{eol}{outer_open}#(|{outer_close})#{eol}{outer_open}#(|{outer_close})#{eol}",
+                    "{outer_open}#[|]#{outer_close}{eol}{outer_open}#(|)#{outer_close}{eol}{outer_open}#(|)#{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     eol = LINE_END
@@ -1216,18 +1261,16 @@ async fn delete_nested_open_inside_pair_multi() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delete_append_basic() -> anyhow::Result<()> {
+    let line_end_len = LINE_END.chars().count();
+
     for pair in DEFAULT_PAIRS {
-        test((
-            format!(
-                "#[{eol}{open}|]#{close}{eol}",
-                open = pair.0,
-                close = pair.1,
-                eol = LINE_END
-            ),
-            "a<backspace>",
-            format!("#[{eol}{eol}|]#", eol = LINE_END),
-            LineFeedHandling::AsIs,
-        ))
+        test(TestCase {
+            in_text: format!("{}{}{}{}", LINE_END, pair.0, pair.1, LINE_END),
+            in_selection: Selection::point(line_end_len + 1),
+            in_keys: String::from("a<backspace>"),
+            out_text: LINE_END.repeat(2),
+            out_selection: Selection::point(line_end_len),
+        })
         .await?;
     }
 
@@ -1239,13 +1282,13 @@ async fn delete_append_multi_range() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "#[ {open}|]#{close}{eol}#( {open}|)#{close}{eol}#( {open}|)#{close}{eol}",
+                " {open}#[|]#{close}{eol} {open}#(|)#{close}{eol} {open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             "a<backspace>",
-            format!("#[ {eol}|]##( {eol}|)##( {eol}|)#", eol = LINE_END),
+            format!(" #[|]#{eol} #(|)#{eol} #(|)#{eol}", eol = LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -1259,13 +1302,13 @@ async fn delete_append_end_of_word() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "fo#[o{open}|]#{close}{eol}",
+                "foo{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             "a<backspace>",
-            format!("fo#[o{}|]#", LINE_END),
+            format!("foo#[|]#{}", LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -1280,17 +1323,17 @@ async fn delete_mixed_dedent() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    bar = {}#[|{}]#
-                        #(|\n)#
-                    foo#(|\n)#
+                    bar = {}#[|]#{}
+                        #(|)#
+                    foo#(|)#
                 "},
                 pair.0, pair.1,
             ),
             "i<backspace>",
             indoc! {"\
-                bar = #[|\n]#
-                #(|\n)#
-                fo#(|\n)#
+                bar = #[|]#
+                #(|)#
+                fo#(|)#
             "},
         ))
         .await?;
@@ -1298,17 +1341,17 @@ async fn delete_mixed_dedent() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    bar = {}#[|{}woop]#
-                        #(|word)#
-                    fo#(|o)#
+                    bar = {}#[|]#{}woop
+                        #(|)#word
+                    fo#(|)#o
                 "},
                 pair.0, pair.1,
             ),
             "i<backspace>",
             indoc! {"\
-                bar = #[|woop]#
-                #(|word)#
-                f#(|o)#
+                bar = #[|]#woop
+                #(|)#word
+                f#(|)#o
             "},
         ))
         .await?;
@@ -1317,17 +1360,17 @@ async fn delete_mixed_dedent() -> anyhow::Result<()> {
         test((
             format!(
                 indoc! {"\
-                    bar = #[|woop{}]#{}
-                    #(|    )#word
-                    #(|fo)#o
+                    bar = woop{}#[|]#{}
+                        #(|)#word
+                    fo#(|)#o
                 "},
                 pair.0, pair.1,
             ),
             "a<backspace>",
             indoc! {"\
-                bar = #[woop\n|]#
-                #(w|)#ord
-                #(fo|)#
+                bar = woop#[|]#
+                #(|)#word
+                f#(|)#o
             "},
         ))
         .await?;
@@ -1341,13 +1384,13 @@ async fn delete_append_end_of_word_multi() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "fo#[o{open}|]#{close}{eol}fo#(o{open}|)#{close}{eol}fo#(o{open}|)#{close}{eol}",
+                "foo{open}#[|]#{close}{eol}foo{open}#(|)#{close}{eol}foo{open}#(|)#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             "a<backspace>",
-            format!("fo#[o{eol}|]#fo#(o{eol}|)#fo#(o{eol}|)#", eol = LINE_END),
+            format!("foo#[|]#{eol}foo#(|)#{eol}foo#(|)#{eol}", eol = LINE_END),
             LineFeedHandling::AsIs,
         ))
         .await?;
@@ -1361,14 +1404,14 @@ async fn delete_append_inside_nested_pair() -> anyhow::Result<()> {
     for pair in DEFAULT_PAIRS {
         test((
             format!(
-                "f#[oo{open}{open}|]#{close}{close}{eol}",
+                "foo{open}{open}#[|]#{close}{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
             ),
             "a<backspace>",
             format!(
-                "f#[oo{open}{close}|]#{eol}",
+                "foo{open}#[|]#{close}{eol}",
                 open = pair.0,
                 close = pair.1,
                 eol = LINE_END
@@ -1390,7 +1433,7 @@ async fn delete_append_inside_nested_pair_multi() -> anyhow::Result<()> {
 
             test((
                 format!(
-                    "f#[oo{outer_open}{inner_open}|]#{inner_close}{outer_close}{eol}f#(oo{outer_open}{inner_open}|)#{inner_close}{outer_close}{eol}f#(oo{outer_open}{inner_open}|)#{inner_close}{outer_close}{eol}",
+                    "foo{outer_open}{inner_open}#[|]#{inner_close}{outer_close}{eol}foo{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}foo{outer_open}{inner_open}#(|)#{inner_close}{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     inner_open = inner_pair.0,
@@ -1399,7 +1442,7 @@ async fn delete_append_inside_nested_pair_multi() -> anyhow::Result<()> {
                 ),
                 "a<backspace>",
                 format!(
-                    "f#[oo{outer_open}{outer_close}|]#{eol}f#(oo{outer_open}{outer_close}|)#{eol}f#(oo{outer_open}{outer_close}|)#{eol}",
+                    "foo{outer_open}#[|]#{outer_close}{eol}foo{outer_open}#(|)#{outer_close}{eol}foo{outer_open}#(|)#{outer_close}{eol}",
                     outer_open = outer_pair.0,
                     outer_close = outer_pair.1,
                     eol = LINE_END
@@ -1414,18 +1457,16 @@ async fn delete_append_inside_nested_pair_multi() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn delete_pair_closer_with_combining_mark() -> anyhow::Result<()> {
-    // `)` + U+0301 is a single 2-char grapheme. `<right>` in insert mode
-    // leaves a forward 1-width cursor on it (Forward, single grapheme arm).
+    // Move to the edge between the pair. The closing grapheme includes U+0301.
     test((
-        "#[(|]#)\u{301}\n",
+        "#[|]#()\u{301}\n",
         "i<right><backspace>",
-        "#[\n|]#",
+        "#[|]#\n",
         LineFeedHandling::AsIs,
     ))
     .await?;
 
-    // plain `i` gives a backward cursor; closer grapheme at EOF without
-    // a trailing newline (Backward, single grapheme arm)
+    // Enter insert at the head of a backward selection ending at EOF.
     test((
         "foo(#[|)\u{301}\u{301}]#",
         "i<backspace>",
@@ -1441,19 +1482,19 @@ async fn delete_pair_closer_with_combining_mark() -> anyhow::Result<()> {
 async fn delete_whitespace_pair_crlf_forward_cursor() -> anyhow::Result<()> {
     // LF control: passes today
     test((
-        "#[(|]#\n\t)\n",
+        "#[|]#(\n\t)\n",
         "i<right><right><backspace>",
-        "(#[)|]#\n",
+        "(#[|]#)\n",
         LineFeedHandling::AsIs,
     ))
     .await?;
 
-    // CRLF: after joining `(\r\n\t)` the cursor must sit on the closer,
+    // CRLF: after joining `(\r\n\t)` the cursor must precede the closer,
     // exactly like with LF
     test((
-        "#[(|]#\r\n\t)\r\n",
+        "#[|]#(\r\n\t)\r\n",
         "i<right><right><backspace>",
-        "(#[)|]#\r\n",
+        "(#[|]#)\r\n",
         LineFeedHandling::AsIs,
     ))
     .await?;

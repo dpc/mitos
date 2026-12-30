@@ -113,13 +113,14 @@ impl JumpListSnapshot {
                 .or_insert_with(|| jumps.changes_since_sync(doc))
                 .as_ref()
             {
-                selection = selection.map(transaction.changes());
+                selection = selection.map_no_normalize(transaction.changes());
             }
             if !doc.changes().is_empty() {
-                selection = selection.map(doc.changes());
+                selection = selection.map_no_normalize(doc.changes());
             }
             let text = doc.text().slice(..);
-            let position = |pos: usize| TextPosition::capture(text, pos.min(text.len_chars()));
+            let selection = selection.ensure_invariants(text);
+            let position = |pos: usize| TextPosition::capture(text, pos);
             snapshot.current += usize::from(index < jumps.current_index());
             snapshot.entries.push(JumpSnapshot {
                 file,

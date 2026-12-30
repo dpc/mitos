@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn single_empty_lines_can_move_to_and_from_eof() {
         assert_eq!(moved("#[\n|]#b", MoveLinesDirection::Below, 1), "b\n#[|]#",);
-        assert_eq!(moved("b\n#[|]#", MoveLinesDirection::Above, 1), "#[\n|]#b",);
+        assert_eq!(moved("b\n#[|]#", MoveLinesDirection::Above, 1), "#[|]#\nb",);
     }
 
     #[test]

@@ -67,8 +67,7 @@ pub fn insert_char(
         let selection = doc
             .selection(view_id)
             .clone()
-            .map(replacement.changes())
-            .ensure_invariants(text.slice(..));
+            .map(replacement.changes(), text.slice(..));
         replacement.compose(insert(&text, &selection))
     } else {
         insert(doc.text(), doc.selection(view_id))
@@ -226,24 +225,8 @@ pub fn insert_newline(
             (line_start, line_start, new_text.chars().count() as isize)
         };
 
-        let new_range = if range.cursor(text) > range.anchor {
-            // when appending, extend the range by local_offs
-            Range::new(
-                (range.anchor as isize + global_offs) as usize,
-                (range.head as isize + local_offs + global_offs) as usize,
-            )
-        } else {
-            // when inserting, slide the range by local_offs
-            Range::new(
-                (range.anchor as isize + local_offs + global_offs) as usize,
-                (range.head as isize + local_offs + global_offs) as usize,
-            )
-        };
-
-        // TODO: range replace or extend
-        // range.replace(|range| range.is_empty(), head); -> fn extend if cond true, new head pos
-        // can use the caller's mode to replace or extend on most changes
-        ranges.push(new_range);
+        let new_pos = (pos as isize + local_offs + global_offs) as usize;
+        ranges.push(Range::point(new_pos));
         global_offs += new_text.chars().count() as isize - chars_deleted as isize;
         let tendril = Tendril::from(&new_text);
         new_text.clear();
@@ -262,7 +245,6 @@ pub fn insert_at_line_boundary(
     doc: &mut Document,
     view_id: ViewId,
     boundary: LineBoundary,
-    extend: bool,
 ) -> Result<(), EditError> {
     let text = doc.text().slice(..);
     let contents = doc.text();
@@ -312,7 +294,7 @@ pub fn insert_at_line_boundary(
                 LineBoundary::LineEnd => line_end_char_index(&text, cursor_line),
             };
 
-            ranges.push(range.put_cursor(text, pos + offs, extend));
+            ranges.push(Range::point(pos + offs));
 
             (cursor_line_start, cursor_line_start, None)
         }
@@ -330,6 +312,9 @@ pub fn open_lines(
     comment_continuation: CommentContinuation,
     count: usize,
 ) -> Result<(), EditError> {
+    if count == 0 {
+        return Ok(());
+    }
     let config = doc.config.load();
 
     let text = doc.text().slice(..);
@@ -342,7 +327,8 @@ pub fn open_lines(
     let mut transaction = Transaction::change_by_selection(contents, selection, |range| {
         // the line number, where the cursor is currently
         let curr_line_num = text.char_to_line_idx(match open {
-            Open::Below => graphemes::prev_grapheme_boundary(text, range.to()),
+            Open::Below if !range.is_empty() => graphemes::prev_grapheme_boundary(text, range.to()),
+            Open::Below => range.head,
             Open::Above => range.from(),
         });
 
@@ -440,7 +426,8 @@ pub fn open_lines(
         )
     });
 
-    transaction = transaction.with_selection(Selection::new(ranges, selection.primary_index()));
+    transaction =
+        transaction.with_selection(Selection::new(ranges, selection.primary_index() * count));
 
     drop(config);
     super::apply(doc, &transaction, view_id)
@@ -485,10 +472,10 @@ mod tests {
     #[tokio::test]
     async fn subword_deletion_preserves_insert_cursor_and_supports_counts() {
         for (input, forward, count, expected) in [
-            ("foo#[|B]#arBaz\n", true, 1, "foo#[|B]#az\n"),
-            ("fooBar#[|B]#az\n", false, 1, "foo#[|B]#az\n"),
-            ("foo#[|B]#arBaz\n", true, 2, "foo#[|\n]#"),
-            ("fooBar#[|B]#az\n", false, 2, "#[|B]#az\n"),
+            ("foo#[|]#BarBaz\n", true, 1, "foo#[|]#Baz\n"),
+            ("fooBar#[|]#Baz\n", false, 1, "foo#[|]#Baz\n"),
+            ("foo#[|]#BarBaz\n", true, 2, "foo#[|]#\n"),
+            ("fooBar#[|]#Baz\n", false, 2, "#[|]#Baz\n"),
         ] {
             let (mut doc, view) = document_and_view(input);
             if forward {
@@ -500,10 +487,8 @@ mod tests {
             let (text, selection) = test::print(expected);
             assert_eq!(doc.text(), text.as_str(), "{input}");
             assert_eq!(
-                doc.selection(view.id)
-                    .primary()
-                    .cursor(doc.text().slice(..)),
-                selection.primary().cursor(doc.text().slice(..)),
+                doc.selection(view.id).primary(),
+                selection.primary(),
                 "{input}"
             );
         }
@@ -561,17 +546,12 @@ mod tests {
 
     #[tokio::test]
     async fn skipping_a_paired_closer_moves_selection_without_changing_text() {
-        let (mut doc, view) = document_and_view("(#[|)]#\n");
+        let (mut doc, view) = document_and_view("(#[|]#)\n");
         let pairs = AutoPairs::default();
         let version = doc.version();
         insert_char(&mut doc, view.id, ')', Some(&pairs)).unwrap();
         assert_eq!(doc.text(), "()\n");
-        assert_eq!(
-            doc.selection(view.id)
-                .primary()
-                .cursor(doc.text().slice(..)),
-            2
-        );
+        assert_eq!(doc.selection(view.id).primary(), Range::point(2));
         assert_eq!(doc.version(), version);
         assert!(doc.changes().is_empty());
     }
@@ -584,11 +564,7 @@ mod tests {
             doc.text(),
             doc.selection(view.id),
             |_| (0, 0),
-            &mut doc.snippet_ctx(
-                doc.text(),
-                doc.selection(view.id),
-                crate::document::Mode::Insert,
-            ),
+            &mut doc.snippet_ctx(doc.text(), doc.selection(view.id)),
         );
         editing::apply(&mut doc, &transaction.with_selection(selection), view.id).unwrap();
         doc.install_snippet(view.id, rendered);

@@ -2,7 +2,10 @@
 
 use crate::commands::{context::Context, navigation::push_jump};
 use ::diagnostics::DiagnosticProvider;
-use editor_core::{movement::Direction, Range};
+use editor_core::{
+    movement::{Direction, Movement, TargetSelection},
+    Range,
+};
 use view::{document::Mode, Document};
 
 pub(super) fn spelling_ranges(doc: &Document) -> impl DoubleEndedIterator<Item = Range> + '_ {
@@ -37,23 +40,22 @@ fn goto_spelling(cx: &mut Context, direction: Direction) {
                     .last(),
                 Direction::Backward => spelling_ranges(doc)
                     .rev()
-                    .filter(|target| target.to() <= cursor)
+                    .filter(|target| {
+                        target.to() < cursor
+                            || (target.to() == cursor && !range.contains_range(target))
+                    })
                     .take(count)
                     .last(),
             };
             let Some(target) = target else {
                 return range;
             };
-            if mode == Mode::Select {
-                let head = if target.to() <= range.anchor {
-                    target.from()
-                } else {
-                    target.to()
-                };
-                Range::new(range.anchor, head)
+            let movement = if mode == Mode::Select {
+                Movement::Extend
             } else {
-                target.with_direction(direction)
-            }
+                Movement::Move
+            };
+            TargetSelection::directional(target, direction).apply(range, movement)
         });
         if selection == *doc.selection(view.id) {
             return;

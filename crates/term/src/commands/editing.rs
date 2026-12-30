@@ -2,7 +2,11 @@
 
 use super::{context::Context, mode::exit_select_mode};
 use crate::ui::{self, Prompt, PromptEvent};
-use editor_core::{transform::MoveLinesDirection, Rope, Selection, Tendril, Transaction};
+use editor_core::{
+    selection::{effective_char_range, effective_char_selection},
+    transform::MoveLinesDirection,
+    Rope, Selection, Tendril, Transaction,
+};
 use ui_core::{input::KeyEvent, keyboard::KeyCode};
 use view::editing::surround::{self, Delimiter, Replacement};
 use view::{document::Mode, info::Info, Editor};
@@ -27,7 +31,11 @@ pub(super) fn align_selections(cx: &mut Context) {
 
 fn apply_transform(cx: &mut Context, operation: fn(&Rope, &Selection) -> Transaction) {
     let (view, doc) = current!(cx.editor);
-    let transaction = operation(doc.text(), doc.selection(view.id));
+    let Some(operands) = effective_char_selection(doc.text().slice(..), doc.selection(view.id))
+    else {
+        return;
+    };
+    let transaction = operation(doc.text(), &operands);
     if let Err(error) = view::editing::apply(doc, &transaction, view.id) {
         cx.editor.set_error(|| error.to_string());
         return;
@@ -89,6 +97,13 @@ pub(super) fn join_selections(cx: &mut Context) {
 pub(super) fn join_selections_space(cx: &mut Context) {
     let (view, doc) = current!(cx.editor);
     if let Err(error) = view::editing::join_selections(doc, view.id, true) {
+        cx.editor.set_error(|| error.to_string());
+    }
+}
+
+pub(super) fn join_selections_no_space(cx: &mut Context) {
+    let (view, doc) = current!(cx.editor);
+    if let Err(error) = view::editing::join_selections_no_space(doc, view.id) {
         cx.editor.set_error(|| error.to_string());
     }
 }
@@ -189,10 +204,13 @@ pub(super) fn replace_char(cx: &mut Context) {
             _ => None,
         };
 
-        let selection = doc.selection(view.id);
-
         if let Some(ch) = ch {
-            let transaction = editor_core::transform::replace_graphemes(doc.text(), selection, ch);
+            let Some(operands) =
+                effective_char_selection(doc.text().slice(..), doc.selection(view.id))
+            else {
+                return;
+            };
+            let transaction = editor_core::transform::replace_graphemes(doc.text(), &operands, ch);
             if let Err(error) = view::editing::apply(doc, &transaction, view.id) {
                 cx.editor.set_error(|| error.to_string());
                 return;
@@ -394,12 +412,14 @@ fn increment_impl(cx: &mut Context, increment_direction: IncrementDirection) {
     let amount = sign * i64::try_from(cx.count()).unwrap_or(i64::MAX);
     let step = if cx.register == Some('#') { sign } else { 0 };
     let (view, doc) = current!(cx.editor);
-    let Some(transaction) = editor_core::transform::increment_selections(
-        doc.text(),
-        doc.selection(view.id),
-        amount,
-        step,
-    ) else {
+    let text = doc.text().slice(..);
+    let operands = doc
+        .selection(view.id)
+        .clone()
+        .transform(|range| effective_char_range(text, range).unwrap_or(range));
+    let Some(transaction) =
+        editor_core::transform::increment_selections(doc.text(), &operands, amount, step)
+    else {
         return;
     };
     match view::editing::apply(doc, &transaction, view.id) {
@@ -445,11 +465,16 @@ pub(super) mod typed {
         };
         let scrolloff = cx.editor.config().scroll.padding;
         let (view, doc) = current!(cx.editor);
-        let Some(transaction) = editor_core::transform::sort_selection_contents(
-            doc.text(),
-            doc.selection(view.id),
-            &options,
-        ) else {
+        let selection = doc.selection(view.id);
+        if selection.primary().is_empty()
+            && selection.primary().head == doc.text().len_chars()
+            && selection.len() == 1
+        {
+            return Ok(());
+        }
+        let Some(transaction) =
+            editor_core::transform::sort_selection_contents(doc.text(), selection, &options)
+        else {
             bail!("Sorting requires multiple selections. Hint: split selection first");
         };
         view::editing::apply(doc, &transaction, view.id)?;

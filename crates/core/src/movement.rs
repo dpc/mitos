@@ -5,10 +5,7 @@ use ropey::iter::Chars;
 
 use crate::{
     chars::{categorize_char, char_is_line_ending, CharCategory},
-    graphemes::{
-        next_grapheme_boundary, nth_next_grapheme_boundary, nth_prev_grapheme_boundary,
-        prev_grapheme_boundary,
-    },
+    graphemes::{nth_next_grapheme_boundary, nth_prev_grapheme_boundary, prev_grapheme_boundary},
     line_ending::rope_is_line_ending,
     Range, RopeSlice,
 };
@@ -25,6 +22,96 @@ pub enum Movement {
     Move,
 }
 
+/// Normal-mode shape for a motion that computes one destination edge.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum DestinationMotion {
+    /// Select the half-open interval traveled by the cursor.
+    LinearSelecting,
+    /// Relocate the cursor as a point.
+    Relocation,
+}
+
+impl DestinationMotion {
+    /// Applies this normal-mode shape, or extension in Select mode.
+    ///
+    /// `destination` must be an in-bounds grapheme edge in the same document as
+    /// `range`; this method does not validate or align it.
+    pub fn apply(self, range: Range, destination: usize, movement: Movement) -> Range {
+        if movement == Movement::Extend {
+            return Extension.apply(range, destination);
+        }
+        match self {
+            Self::LinearSelecting => Range::new(range.head, destination),
+            Self::Relocation => Range::point(destination),
+        }
+    }
+}
+
+/// Builds the range produced by extending an existing selection.
+#[derive(Debug, Copy, Clone)]
+pub struct Extension;
+
+impl Extension {
+    /// Preserves the input anchor and moves its head to `destination`.
+    ///
+    /// `destination` must be an in-bounds grapheme edge in the same document as
+    /// `range`; this method does not validate or align it.
+    pub fn apply(self, range: Range, destination: usize) -> Range {
+        Range::new(range.anchor, destination)
+    }
+}
+
+/// Selects a target's natural half-open range with an explicit arrival edge.
+#[derive(Debug, Copy, Clone)]
+pub struct TargetSelection {
+    /// Natural lower edge of the target.
+    from: usize,
+    /// Natural upper edge of the target.
+    to: usize,
+    /// Direction of travel, or `None` for a nondirectional target.
+    direction: Option<Direction>,
+}
+
+impl TargetSelection {
+    /// Creates a directional target selection.
+    ///
+    /// The target must contain in-bounds grapheme edges from one document.
+    pub fn directional(target: Range, direction: Direction) -> Self {
+        Self {
+            from: target.from(),
+            to: target.to(),
+            direction: Some(direction),
+        }
+    }
+
+    /// Creates a nondirectional target selection whose head is at its lower edge.
+    ///
+    /// The target must contain in-bounds grapheme edges from one document.
+    pub fn nondirectional(target: Range) -> Self {
+        Self {
+            from: target.from(),
+            to: target.to(),
+            direction: None,
+        }
+    }
+
+    /// Applies normal-mode target selection or select-mode extension.
+    pub fn apply(self, range: Range, movement: Movement) -> Range {
+        let head = match self.direction {
+            Some(Direction::Forward) => self.to,
+            Some(Direction::Backward) | None => self.from,
+        };
+        if movement == Movement::Extend {
+            Extension.apply(range, head)
+        } else {
+            match self.direction {
+                Some(Direction::Forward) => Range::new(self.from, self.to),
+                Some(Direction::Backward) | None => Range::new(self.to, self.from),
+            }
+        }
+    }
+}
+
 mod find;
 pub use find::{find_char, find_line_ending};
 
@@ -35,6 +122,9 @@ pub fn move_horizontally(
     count: usize,
     behaviour: Movement,
 ) -> Range {
+    if count == 0 {
+        return range;
+    }
     let pos = range.cursor(slice);
 
     // Compute the new position.
@@ -44,7 +134,7 @@ pub fn move_horizontally(
     };
 
     // Compute the final new range.
-    range.put_cursor(slice, new_pos, behaviour == Movement::Extend)
+    DestinationMotion::LinearSelecting.apply(range, new_pos, behaviour)
 }
 
 pub fn move_next_word_start(slice: RopeSlice, range: Range, count: usize) -> Range {
@@ -98,6 +188,9 @@ pub fn move_prev_sub_word_end(slice: RopeSlice, range: Range, count: usize) -> R
 /// Build a word selection for an explicit target, ignoring the previous anchor.
 /// The named word/subword helpers delegate to this operation.
 pub fn move_word(slice: RopeSlice, range: Range, count: usize, target: WordMotionTarget) -> Range {
+    if count == 0 {
+        return range;
+    }
     let is_prev = matches!(
         target,
         WordMotionTarget::PrevWordStart
@@ -113,32 +206,15 @@ pub fn move_word(slice: RopeSlice, range: Range, count: usize, target: WordMotio
         return range;
     }
 
-    // Prepare the range appropriately based on the target movement
-    // direction.  This is addressing two things at once:
-    //
-    //   1. Block-cursor semantics.
-    //   2. The anchor position being irrelevant to the output result.
-    #[allow(clippy::collapsible_else_if)] // Makes the structure clearer in this case.
-    let start_range = if is_prev {
-        if range.anchor < range.head {
-            Range::new(range.head, prev_grapheme_boundary(slice, range.head))
-        } else {
-            Range::new(next_grapheme_boundary(slice, range.head), range.head)
-        }
-    } else {
-        if range.anchor < range.head {
-            Range::new(prev_grapheme_boundary(slice, range.head), range.head)
-        } else {
-            Range::new(range.head, next_grapheme_boundary(slice, range.head))
-        }
-    };
+    let start_range = Range::point(range.head);
 
     // Do the main work.
     let mut range = start_range;
     for _ in 0..count {
         let next_range = slice
             .chars_at_char(range.head)
-            .range_to_target(target, range);
+            .range_to_target(target, range)
+            .grapheme_aligned(slice);
         if range == next_range {
             break;
         }
@@ -153,6 +229,9 @@ pub fn move_prev_paragraph(
     count: usize,
     behavior: Movement,
 ) -> Range {
+    if count == 0 {
+        return range;
+    }
     let mut line = range.cursor_line(slice);
     let first_char = slice.line_to_char_idx(line) == range.cursor(slice);
     let prev_line_empty =
@@ -181,17 +260,7 @@ pub fn move_prev_paragraph(
     }
 
     let head = slice.line_to_char_idx(line);
-    let anchor = if behavior == Movement::Move {
-        // exclude first character after paragraph boundary
-        if prev_empty_to_line && first_char {
-            range.cursor(slice)
-        } else {
-            range.head
-        }
-    } else {
-        range.put_cursor(slice, head, true).anchor
-    };
-    Range::new(anchor, head)
+    DestinationMotion::LinearSelecting.apply(range, head, behavior)
 }
 
 pub fn move_next_paragraph(
@@ -200,6 +269,9 @@ pub fn move_next_paragraph(
     count: usize,
     behavior: Movement,
 ) -> Range {
+    if count == 0 {
+        return range;
+    }
     let mut line = range.cursor_line(slice);
     let last_char =
         prev_grapheme_boundary(slice, slice.line_to_char_idx(line + 1)) == range.cursor(slice);
@@ -237,16 +309,7 @@ pub fn move_next_paragraph(
         last_line = line;
     }
     let head = slice.line_to_char_idx(line);
-    let anchor = if behavior == Movement::Move {
-        if curr_empty_to_line && last_char {
-            range.head
-        } else {
-            range.cursor(slice)
-        }
-    } else {
-        range.put_cursor(slice, head, true).anchor
-    };
-    Range::new(anchor, head)
+    DestinationMotion::LinearSelecting.apply(range, head, behavior)
 }
 
 // ---- util ------------
@@ -515,9 +578,13 @@ mod test {
         ];
 
         for ((direction, amount), coordinates) in moves_and_expected_coordinates {
+            let old = range;
             range = move_horizontally(slice, range, direction, amount, Movement::Move);
             assert_eq!(coords_at_pos(slice, range.head), coordinates.into());
-            assert_eq!(range.head, range.anchor);
+            assert_eq!(
+                range.anchor,
+                if amount == 0 { old.anchor } else { old.head }
+            );
         }
     }
 
@@ -560,151 +627,173 @@ mod test {
         move_prev_word_start(Rope::from("Sample").slice(..), Range::point(99999999), 1);
     }
 
-    type WordMotionCase = (&'static str, Vec<(usize, Range, Range)>);
-
-    fn common_next_word_start_cases() -> [WordMotionCase; 17] {
-        [
-            ("Basic forward motion stops at the first space",
-                vec![(1, Range::new(0, 0), Range::new(0, 6))]),
-            (" Starting from a boundary advances the anchor",
-                vec![(1, Range::new(0, 0), Range::new(1, 10))]),
-            ("Long       whitespace gap is bridged by the head",
-                vec![(1, Range::new(0, 0), Range::new(0, 11))]),
-            ("Previous anchor is irrelevant for forward motions",
-                vec![(1, Range::new(12, 0), Range::new(0, 9))]),
-            ("    Starting from whitespace moves to last space in sequence",
-                vec![(1, Range::new(0, 0), Range::new(0, 4))]),
-            ("Starting from mid-word leaves anchor at start position and moves head",
-                vec![(1, Range::new(3, 3), Range::new(3, 9))]),
-            ("Identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 0), Range::new(0, 29))]),
-            ("Jumping\n    into starting whitespace selects the spaces before 'into'",
-                vec![(1, Range::new(0, 7), Range::new(8, 12))]),
-            ("...   ... punctuation and spaces behave as expected",
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 6)),
-                    (1, Range::new(0, 6), Range::new(6, 10)),
-                ]),
-            ("Newlines\n\nare bridged seamlessly.",
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 8)),
-                    (1, Range::new(0, 8), Range::new(10, 14)),
-                ]),
-            ("Jumping\n\n\n\n\n\n   from newlines to whitespace selects whitespace.",
-                vec![
-                    (1, Range::new(0, 9), Range::new(13, 16)),
-                ]),
-            ("A failed motion does not modify the range",
-                vec![
-                    (3, Range::new(37, 41), Range::new(37, 41)),
-                ]),
-            ("Multiple motions at once resolve correctly",
-                vec![
-                    (3, Range::new(0, 0), Range::new(17, 20)),
-                ]),
-            ("Excessive motions are performed partially",
-                vec![
-                    (999, Range::new(0, 0), Range::new(32, 41)),
-                ]),
-            ("", // Edge case of moving forward in empty string
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 0)),
-                ]),
-            ("\n\n\n\n\n", // Edge case of moving forward in all newlines
-                vec![
-                    (1, Range::new(0, 0), Range::new(5, 5)),
-                ]),
-            ("\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
-                vec![
-                    (1, Range::new(0, 0), Range::new(1, 4)),
-                    (1, Range::new(1, 4), Range::new(5, 8)),
-                ]),
-        ]
+    #[test]
+    fn zero_count_word_motions_are_identity() {
+        let text = Rope::from("one two");
+        for range in [Range::new(1, 6), Range::new(6, 1), Range::point(4)] {
+            assert_eq!(move_next_word_start(text.slice(..), range, 0), range);
+            assert_eq!(move_next_word_end(text.slice(..), range, 0), range);
+            assert_eq!(move_prev_word_start(text.slice(..), range, 0), range);
+            assert_eq!(move_prev_word_end(text.slice(..), range, 0), range);
+        }
     }
 
-    fn common_next_word_end_cases() -> [WordMotionCase; 15] {
-        [
-            ("Basic forward motion from the start of a word to the end of it",
-                vec![(1, Range::new(0, 0), Range::new(0, 5))]),
-            ("Basic forward motion from the end of a word to the end of the next",
-                vec![(1, Range::new(0, 5), Range::new(5, 13))]),
-            ("Basic forward motion from the middle of a word to the end of it",
-                vec![(1, Range::new(2, 2), Range::new(2, 5))]),
-            ("    Jumping to end of a word preceded by whitespace",
-                vec![(1, Range::new(0, 0), Range::new(0, 11))]),
-            // // Why do we want this behavior?  The current behavior fails this
-            // // test, but seems better and more consistent.
-            // (" Starting from a boundary advances the anchor",
-            //     vec![(1, Range::new(0, 0), Range::new(1, 9))]),
+    #[test]
+    fn motion_shapes_are_explicit_and_direction_preserving() {
+        let forward = Range::new(2, 6);
+        let backward = Range::new(6, 2);
 
-            ("Previous anchor is irrelevant for end of word motion",
-                vec![(1, Range::new(12, 2), Range::new(2, 8))]),
-            ("Identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 0), Range::new(0, 28))]),
-            ("Jumping\n    into starting whitespace selects up to the end of next word",
-                vec![(1, Range::new(0, 7), Range::new(8, 16))]),
-            ("...   ... punctuation and spaces behave as expected",
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 3)),
-                    (1, Range::new(0, 3), Range::new(3, 9)),
-                ]),
-            ("Newlines\n\nare bridged seamlessly.",
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 8)),
-                    (1, Range::new(0, 8), Range::new(10, 13)),
-                ]),
-            ("A failed motion does not modify the range",
-                vec![
-                    (3, Range::new(37, 41), Range::new(37, 41)),
-                ]),
-            ("Multiple motions at once resolve correctly",
-                vec![
-                    (3, Range::new(0, 0), Range::new(16, 19)),
-                ]),
-            ("Excessive motions are performed partially",
-                vec![
-                    (999, Range::new(0, 0), Range::new(31, 41)),
-                ]),
-            ("", // Edge case of moving forward in empty string
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 0)),
-                ]),
-            ("\n\n\n\n\n", // Edge case of moving forward in all newlines
-                vec![
-                    (1, Range::new(0, 0), Range::new(5, 5)),
-                ]),
-            ("\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
-                vec![
-                    (1, Range::new(0, 0), Range::new(1, 4)),
-                    (1, Range::new(1, 4), Range::new(5, 8)),
-                ]),
-        ]
+        assert_eq!(
+            DestinationMotion::LinearSelecting.apply(forward, 9, Movement::Move),
+            Range::new(6, 9)
+        );
+        assert_eq!(
+            DestinationMotion::LinearSelecting.apply(backward, 9, Movement::Move),
+            Range::new(2, 9)
+        );
+        assert_eq!(
+            DestinationMotion::Relocation.apply(forward, 9, Movement::Move),
+            Range::point(9)
+        );
+        assert_eq!(Extension.apply(forward, 1), Range::new(2, 1));
+        assert_eq!(Extension.apply(backward, 7), Range::new(6, 7));
+    }
+
+    #[test]
+    fn target_selection_uses_travel_or_neutral_arrival_edge() {
+        let input = Range::new(3, 5);
+        let target = Range::new(10, 14);
+
+        assert_eq!(
+            TargetSelection::directional(target, Direction::Forward).apply(input, Movement::Move),
+            Range::new(10, 14)
+        );
+        assert_eq!(
+            TargetSelection::directional(target, Direction::Backward).apply(input, Movement::Move),
+            Range::new(14, 10)
+        );
+        assert_eq!(
+            TargetSelection::nondirectional(target).apply(input, Movement::Move),
+            Range::new(14, 10)
+        );
+        assert_eq!(
+            TargetSelection::directional(target, Direction::Forward).apply(input, Movement::Extend),
+            Range::new(3, 14)
+        );
+        assert_eq!(
+            TargetSelection::directional(target, Direction::Backward)
+                .apply(input, Movement::Extend),
+            Range::new(3, 10)
+        );
     }
 
     #[test]
     fn test_behaviour_when_moving_to_start_of_next_words() {
         let tests = [
-            ("alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
+            (
+                "Basic forward motion stops at the first space",
+                vec![(1, Range::new(0, 0), Range::new(0, 6))],
+            ),
+            (
+                " Starting from a boundary advances the anchor",
+                vec![(1, Range::new(0, 0), Range::new(0, 1))],
+            ),
+            (
+                "Long       whitespace gap is bridged by the head",
+                vec![(1, Range::new(0, 0), Range::new(0, 11))],
+            ),
+            (
+                "Previous anchor is irrelevant for forward motions",
+                vec![(1, Range::new(12, 0), Range::new(0, 9))],
+            ),
+            (
+                "    Starting from whitespace moves to last space in sequence",
+                vec![(1, Range::new(0, 0), Range::new(0, 4))],
+            ),
+            (
+                "Starting from mid-word leaves anchor at start position and moves head",
+                vec![(1, Range::new(3, 3), Range::new(3, 9))],
+            ),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 0), Range::new(0, 29))],
+            ),
+            (
+                "Jumping\n    into starting whitespace selects the spaces before 'into'",
+                vec![(1, Range::new(0, 7), Range::new(8, 12))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 12)),
                     (1, Range::new(0, 12), Range::new(12, 15)),
-                    (1, Range::new(12, 15), Range::new(15, 18))
-                ]),
-            (".._.._ punctuation is not joined by underscores into a single block",
-                vec![(1, Range::new(0, 0), Range::new(0, 2))]),
-            ("oh oh oh two character words!",
+                    (1, Range::new(12, 15), Range::new(15, 18)),
+                ],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 6)),
+                    (1, Range::new(0, 6), Range::new(6, 10)),
+                ],
+            ),
+            (
+                ".._.._ punctuation is not joined by underscores into a single block",
+                vec![(1, Range::new(0, 0), Range::new(0, 2))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 8)),
+                    (1, Range::new(0, 8), Range::new(10, 14)),
+                ],
+            ),
+            (
+                "Jumping\n\n\n\n\n\n   from newlines to whitespace selects whitespace.",
+                vec![(1, Range::new(0, 9), Range::new(13, 16))],
+            ),
+            (
+                "A failed motion does not modify the range",
+                vec![(3, Range::new(37, 41), Range::new(37, 41))],
+            ),
+            (
+                "oh oh oh two character words!",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 3)),
                     (1, Range::new(0, 3), Range::new(3, 6)),
-                    (1, Range::new(0, 2), Range::new(1, 3)),
-                ]),
-            ("ヒーリクス multibyte characters behave as normal characters",
+                    (1, Range::new(0, 2), Range::new(2, 3)),
+                ],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(0, 0), Range::new(17, 20))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(0, 0), Range::new(32, 41))],
+            ),
+            (
+                "", // Edge case of moving forward in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving forward in all newlines
+                vec![(1, Range::new(0, 0), Range::new(5, 5))],
+            ),
+            (
+                "\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 6)),
-                ]),
+                    (1, Range::new(0, 0), Range::new(1, 4)),
+                    (1, Range::new(1, 4), Range::new(5, 8)),
+                ],
+            ),
+            (
+                "ヒーリクス multibyte characters behave as normal characters",
+                vec![(1, Range::new(0, 0), Range::new(0, 6))],
+            ),
         ];
 
-        for (sample, scenario) in common_next_word_start_cases().into_iter().chain(tests) {
+        for (sample, scenario) in tests {
             for (count, begin, expected_end) in scenario.into_iter() {
                 let range = move_next_word_start(Rope::from(sample).slice(..), begin, count);
                 assert_eq!(range, expected_end, "Case failed: [{}]", sample);
@@ -716,47 +805,84 @@ mod test {
     fn test_behaviour_when_moving_to_start_of_next_sub_words() {
         let tests = [
             (
-                &["NextSubwordStart"][..],
+                "NextSubwordStart",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 4)),
                     (1, Range::new(4, 4), Range::new(4, 11)),
                 ],
             ),
             (
-                &[
-                    "next_subword_start",
-                    "Next_Subword_Start",
-                    "NEXT_SUBWORD_START",
-                    "next subword start",
-                    "Next Subword Start",
-                    "NEXT SUBWORD START",
-                ][..],
+                "next_subword_start",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 5)),
-                    (1, Range::new(4, 4), Range::new(5, 13)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
                 ],
             ),
             (
-                &[
-                    "next__subword__start",
-                    "Next__Subword__Start",
-                    "NEXT__SUBWORD__START",
-                ][..],
+                "Next_Subword_Start",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 5)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
+                ],
+            ),
+            (
+                "NEXT_SUBWORD_START",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 5)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
+                ],
+            ),
+            (
+                "next subword start",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 5)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
+                ],
+            ),
+            (
+                "Next Subword Start",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 5)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
+                ],
+            ),
+            (
+                "NEXT SUBWORD START",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 5)),
+                    (1, Range::new(4, 4), Range::new(4, 5)),
+                ],
+            ),
+            (
+                "next__subword__start",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 6)),
                     (1, Range::new(4, 4), Range::new(4, 6)),
-                    (1, Range::new(5, 5), Range::new(6, 15)),
+                    (1, Range::new(5, 5), Range::new(5, 6)),
+                ],
+            ),
+            (
+                "Next__Subword__Start",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 6)),
+                    (1, Range::new(4, 4), Range::new(4, 6)),
+                    (1, Range::new(5, 5), Range::new(5, 6)),
+                ],
+            ),
+            (
+                "NEXT__SUBWORD__START",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 6)),
+                    (1, Range::new(4, 4), Range::new(4, 6)),
+                    (1, Range::new(5, 5), Range::new(5, 6)),
                 ],
             ),
         ];
 
-        for (samples, scenario) in tests {
-            for &sample in samples {
-                for &(count, begin, expected_end) in &scenario {
-                    let range =
-                        move_next_sub_word_start(Rope::from(sample).slice(..), begin, count);
-                    assert_eq!(range, expected_end, "Case failed: [{}]", sample);
-                }
+        for (sample, scenario) in tests {
+            for (count, begin, expected_end) in scenario.into_iter() {
+                let range = move_next_sub_word_start(Rope::from(sample).slice(..), begin, count);
+                assert_eq!(range, expected_end, "Case failed: [{}]", sample);
             }
         }
     }
@@ -765,32 +891,72 @@ mod test {
     fn test_behaviour_when_moving_to_end_of_next_sub_words() {
         let tests = [
             (
-                &["NextSubwordEnd"][..],
+                "NextSubwordEnd",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 4)),
                     (1, Range::new(4, 4), Range::new(4, 11)),
                 ],
             ),
             (
-                &[
-                    "next subword end",
-                    "Next Subword End",
-                    "NEXT SUBWORD END",
-                    "next_subword_end",
-                    "Next_Subword_End",
-                    "NEXT_SUBWORD_END",
-                ][..],
+                "next subword end",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 4)),
                     (1, Range::new(4, 4), Range::new(4, 12)),
                 ],
             ),
             (
-                &[
-                    "next__subword__end",
-                    "Next__Subword__End",
-                    "NEXT__SUBWORD__END",
-                ][..],
+                "Next Subword End",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 12)),
+                ],
+            ),
+            (
+                "NEXT SUBWORD END",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 12)),
+                ],
+            ),
+            (
+                "next_subword_end",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 12)),
+                ],
+            ),
+            (
+                "Next_Subword_End",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 12)),
+                ],
+            ),
+            (
+                "NEXT_SUBWORD_END",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 12)),
+                ],
+            ),
+            (
+                "next__subword__end",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 13)),
+                    (1, Range::new(5, 5), Range::new(5, 13)),
+                ],
+            ),
+            (
+                "Next__Subword__End",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 4)),
+                    (1, Range::new(4, 4), Range::new(4, 13)),
+                    (1, Range::new(5, 5), Range::new(5, 13)),
+                ],
+            ),
+            (
+                "NEXT__SUBWORD__END",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 4)),
                     (1, Range::new(4, 4), Range::new(4, 13)),
@@ -799,12 +965,10 @@ mod test {
             ),
         ];
 
-        for (samples, scenario) in tests {
-            for &sample in samples {
-                for &(count, begin, expected_end) in &scenario {
-                    let range = move_next_sub_word_end(Rope::from(sample).slice(..), begin, count);
-                    assert_eq!(range, expected_end, "Case failed: [{}]", sample);
-                }
+        for (sample, scenario) in tests {
+            for (count, begin, expected_end) in scenario.into_iter() {
+                let range = move_next_sub_word_end(Rope::from(sample).slice(..), begin, count);
+                assert_eq!(range, expected_end, "Case failed: [{}]", sample);
             }
         }
     }
@@ -812,25 +976,106 @@ mod test {
     #[test]
     fn test_behaviour_when_moving_to_start_of_next_long_words() {
         let tests = [
-            ("alphanumeric.!,and.?=punctuation are not treated any differently than alphanumerics",
+            (
+                "Basic forward motion stops at the first space",
+                vec![(1, Range::new(0, 0), Range::new(0, 6))],
+            ),
+            (
+                " Starting from a boundary advances the anchor",
+                vec![(1, Range::new(0, 0), Range::new(0, 1))],
+            ),
+            (
+                "Long       whitespace gap is bridged by the head",
+                vec![(1, Range::new(0, 0), Range::new(0, 11))],
+            ),
+            (
+                "Previous anchor is irrelevant for forward motions",
+                vec![(1, Range::new(12, 0), Range::new(0, 9))],
+            ),
+            (
+                "    Starting from whitespace moves to last space in sequence",
+                vec![(1, Range::new(0, 0), Range::new(0, 4))],
+            ),
+            (
+                "Starting from mid-word leaves anchor at start position and moves head",
+                vec![(1, Range::new(3, 3), Range::new(3, 9))],
+            ),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 0), Range::new(0, 29))],
+            ),
+            (
+                "Jumping\n    into starting whitespace selects the spaces before 'into'",
+                vec![(1, Range::new(0, 7), Range::new(8, 12))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are not treated any differently than alphanumerics",
+                vec![(1, Range::new(0, 0), Range::new(0, 33))],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 33)),
-                ]),
-            (".._.._ punctuation is joined by underscores into a single word, as it behaves like alphanumerics",
-                vec![(1, Range::new(0, 0), Range::new(0, 7))]),
-            ("oh oh oh two character words!",
+                    (1, Range::new(0, 0), Range::new(0, 6)),
+                    (1, Range::new(0, 6), Range::new(6, 10)),
+                ],
+            ),
+            (
+                ".._.._ punctuation is joined by underscores into a single word, as it behaves like alphanumerics",
+                vec![(1, Range::new(0, 0), Range::new(0, 7))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
+                vec![
+                    (1, Range::new(0, 0), Range::new(0, 8)),
+                    (1, Range::new(0, 8), Range::new(10, 14)),
+                ],
+            ),
+            (
+                "Jumping\n\n\n\n\n\n   from newlines to whitespace selects whitespace.",
+                vec![(1, Range::new(0, 9), Range::new(13, 16))],
+            ),
+            (
+                "A failed motion does not modify the range",
+                vec![(3, Range::new(37, 41), Range::new(37, 41))],
+            ),
+            (
+                "oh oh oh two character words!",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 3)),
                     (1, Range::new(0, 3), Range::new(3, 6)),
-                    (1, Range::new(0, 1), Range::new(0, 3)),
-                ]),
-            ("ヒー..リクス multibyte characters behave as normal characters, including their interaction with punctuation",
+                    (1, Range::new(0, 1), Range::new(1, 3)),
+                ],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(0, 0), Range::new(17, 20))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(0, 0), Range::new(32, 41))],
+            ),
+            (
+                "", // Edge case of moving forward in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving forward in all newlines
+                vec![(1, Range::new(0, 0), Range::new(5, 5))],
+            ),
+            (
+                "\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 8)),
-                ]),
+                    (1, Range::new(0, 0), Range::new(1, 4)),
+                    (1, Range::new(1, 4), Range::new(5, 8)),
+                ],
+            ),
+            (
+                "ヒー..リクス multibyte characters behave as normal characters, including their interaction with punctuation",
+                vec![(1, Range::new(0, 0), Range::new(0, 8))],
+            ),
         ];
 
-        for (sample, scenario) in common_next_word_start_cases().into_iter().chain(tests) {
+        for (sample, scenario) in tests {
             for (count, begin, expected_end) in scenario.into_iter() {
                 let range = move_next_long_word_start(Rope::from(sample).slice(..), begin, count);
                 assert_eq!(range, expected_end, "Case failed: [{}]", sample);
@@ -841,78 +1086,100 @@ mod test {
     #[test]
     fn test_behaviour_when_moving_to_start_of_previous_words() {
         let tests = [
-            ("Basic backward motion from the middle of a word",
-                vec![(1, Range::new(3, 3), Range::new(4, 0))]),
-
+            (
+                "Basic backward motion from the middle of a word",
+                vec![(1, Range::new(3, 3), Range::new(3, 0))],
+            ),
             // // Why do we want this behavior?  The current behavior fails this
             // // test, but seems better and more consistent.
             // ("Starting from after boundary retreats the anchor",
             //     vec![(1, Range::new(0, 9), Range::new(8, 0))]),
-
-            ("    Jump to start of a word preceded by whitespace",
-                vec![(1, Range::new(5, 5), Range::new(6, 4))]),
-            ("    Jump to start of line from start of word preceded by whitespace",
-                vec![(1, Range::new(4, 4), Range::new(4, 0))]),
-            ("Previous anchor is irrelevant for backward motions",
-                vec![(1, Range::new(12, 5), Range::new(6, 0))]),
-            ("    Starting from whitespace moves to first space in sequence",
-                vec![(1, Range::new(0, 4), Range::new(4, 0))]),
-            ("Identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 20), Range::new(20, 0))]),
-            ("Jumping\n    \nback through a newline selects whitespace",
-                vec![(1, Range::new(0, 13), Range::new(12, 8))]),
-            ("Jumping to start of word from the end selects the word",
-                vec![(1, Range::new(6, 7), Range::new(7, 0))]),
-            ("alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
+            (
+                "    Jump to start of a word preceded by whitespace",
+                vec![(1, Range::new(5, 5), Range::new(5, 4))],
+            ),
+            (
+                "    Jump to start of line from start of word preceded by whitespace",
+                vec![(1, Range::new(4, 4), Range::new(4, 0))],
+            ),
+            (
+                "Previous anchor is irrelevant for backward motions",
+                vec![(1, Range::new(12, 5), Range::new(5, 0))],
+            ),
+            (
+                "    Starting from whitespace moves to first space in sequence",
+                vec![(1, Range::new(0, 4), Range::new(4, 0))],
+            ),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 20), Range::new(20, 0))],
+            ),
+            (
+                "Jumping\n    \nback through a newline selects whitespace",
+                vec![(1, Range::new(0, 13), Range::new(12, 8))],
+            ),
+            (
+                "Jumping to start of word from the end selects the word",
+                vec![(1, Range::new(6, 7), Range::new(7, 0))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
                 vec![
                     (1, Range::new(29, 30), Range::new(30, 21)),
                     (1, Range::new(30, 21), Range::new(21, 18)),
-                    (1, Range::new(21, 18), Range::new(18, 15))
-                ]),
-            ("...   ... punctuation and spaces behave as expected",
+                    (1, Range::new(21, 18), Range::new(18, 15)),
+                ],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
                 vec![
                     (1, Range::new(0, 10), Range::new(10, 6)),
                     (1, Range::new(10, 6), Range::new(6, 0)),
-                ]),
-            (".._.._ punctuation is not joined by underscores into a single block",
-                vec![(1, Range::new(0, 6), Range::new(5, 3))]),
-            ("Newlines\n\nare bridged seamlessly.",
-                vec![
-                    (1, Range::new(0, 10), Range::new(8, 0)),
-                ]),
-            ("Jumping    \n\n\n\n\nback from within a newline group selects previous block",
-                vec![
-                    (1, Range::new(0, 13), Range::new(11, 0)),
-                ]),
-            ("Failed motions do not modify the range",
-                vec![
-                    (0, Range::new(3, 0), Range::new(3, 0)),
-                ]),
-            ("Multiple motions at once resolve correctly",
-                vec![
-                    (3, Range::new(18, 18), Range::new(9, 0)),
-                ]),
-            ("Excessive motions are performed partially",
-                vec![
-                    (999, Range::new(40, 40), Range::new(10, 0)),
-                ]),
-            ("", // Edge case of moving backwards in empty string
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 0)),
-                ]),
-            ("\n\n\n\n\n", // Edge case of moving backwards in all newlines
-                vec![
-                    (1, Range::new(5, 5), Range::new(0, 0)),
-                ]),
-            ("   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
+                ],
+            ),
+            (
+                ".._.._ punctuation is not joined by underscores into a single block",
+                vec![(1, Range::new(0, 6), Range::new(6, 5))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
+                vec![(1, Range::new(0, 10), Range::new(8, 0))],
+            ),
+            (
+                "Jumping    \n\n\n\n\nback from within a newline group selects previous block",
+                vec![(1, Range::new(0, 13), Range::new(11, 0))],
+            ),
+            (
+                "Failed motions do not modify the range",
+                vec![(0, Range::new(3, 0), Range::new(3, 0))],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(18, 18), Range::new(9, 0))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(40, 40), Range::new(10, 0))],
+            ),
+            (
+                "", // Edge case of moving backwards in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving backwards in all newlines
+                vec![(1, Range::new(5, 5), Range::new(0, 0))],
+            ),
+            (
+                "   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
                 vec![
                     (1, Range::new(0, 8), Range::new(7, 4)),
                     (1, Range::new(7, 4), Range::new(3, 0)),
-                ]),
-            ("ヒーリクス multibyte characters behave as normal characters",
-                vec![
-                    (1, Range::new(0, 6), Range::new(6, 0)),
-                ]),
+                ],
+            ),
+            (
+                "ヒーリクス multibyte characters behave as normal characters",
+                vec![(1, Range::new(0, 6), Range::new(6, 0))],
+            ),
         ];
 
         for (sample, scenario) in tests {
@@ -927,47 +1194,84 @@ mod test {
     fn test_behaviour_when_moving_to_start_of_previous_sub_words() {
         let tests = [
             (
-                &["PrevSubwordEnd"][..],
+                "PrevSubwordEnd",
                 vec![
-                    (1, Range::new(13, 13), Range::new(14, 11)),
+                    (1, Range::new(13, 13), Range::new(13, 11)),
                     (1, Range::new(11, 11), Range::new(11, 4)),
                 ],
             ),
             (
-                &[
-                    "prev subword end",
-                    "Prev Subword End",
-                    "PREV SUBWORD END",
-                    "prev_subword_end",
-                    "Prev_Subword_End",
-                    "PREV_SUBWORD_END",
-                ][..],
+                "prev subword end",
                 vec![
-                    (1, Range::new(15, 15), Range::new(16, 13)),
-                    (1, Range::new(12, 12), Range::new(13, 5)),
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
                 ],
             ),
             (
-                &[
-                    "prev__subword__end",
-                    "Prev__Subword__End",
-                    "PREV__SUBWORD__END",
-                ][..],
+                "Prev Subword End",
                 vec![
-                    (1, Range::new(17, 17), Range::new(18, 15)),
-                    (1, Range::new(13, 13), Range::new(14, 6)),
-                    (1, Range::new(14, 14), Range::new(15, 6)),
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
+                ],
+            ),
+            (
+                "PREV SUBWORD END",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
+                ],
+            ),
+            (
+                "prev_subword_end",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
+                ],
+            ),
+            (
+                "Prev_Subword_End",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
+                ],
+            ),
+            (
+                "PREV_SUBWORD_END",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 13)),
+                    (1, Range::new(12, 12), Range::new(12, 5)),
+                ],
+            ),
+            (
+                "prev__subword__end",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 15)),
+                    (1, Range::new(13, 13), Range::new(13, 6)),
+                    (1, Range::new(14, 14), Range::new(14, 6)),
+                ],
+            ),
+            (
+                "Prev__Subword__End",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 15)),
+                    (1, Range::new(13, 13), Range::new(13, 6)),
+                    (1, Range::new(14, 14), Range::new(14, 6)),
+                ],
+            ),
+            (
+                "PREV__SUBWORD__END",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 15)),
+                    (1, Range::new(13, 13), Range::new(13, 6)),
+                    (1, Range::new(14, 14), Range::new(14, 6)),
                 ],
             ),
         ];
 
-        for (samples, scenario) in tests {
-            for &sample in samples {
-                for &(count, begin, expected_end) in &scenario {
-                    let range =
-                        move_prev_sub_word_start(Rope::from(sample).slice(..), begin, count);
-                    assert_eq!(range, expected_end, "Case failed: [{}]", sample);
-                }
+        for (sample, scenario) in tests {
+            for (count, begin, expected_end) in scenario.into_iter() {
+                let range = move_prev_sub_word_start(Rope::from(sample).slice(..), begin, count);
+                assert_eq!(range, expected_end, "Case failed: [{}]", sample);
             }
         }
     }
@@ -977,30 +1281,32 @@ mod test {
         let tests = [
             (
                 "Basic backward motion from the middle of a word",
-                vec![(1, Range::new(3, 3), Range::new(4, 0))],
+                vec![(1, Range::new(3, 3), Range::new(3, 0))],
             ),
-
             // // Why do we want this behavior?  The current behavior fails this
             // // test, but seems better and more consistent.
             // ("Starting from after boundary retreats the anchor",
             //     vec![(1, Range::new(0, 9), Range::new(8, 0))]),
-
             (
                 "    Jump to start of a word preceded by whitespace",
-                vec![(1, Range::new(5, 5), Range::new(6, 4))],
+                vec![(1, Range::new(5, 5), Range::new(5, 4))],
             ),
             (
                 "    Jump to start of line from start of word preceded by whitespace",
                 vec![(1, Range::new(3, 4), Range::new(4, 0))],
             ),
-            ("Previous anchor is irrelevant for backward motions",
-                vec![(1, Range::new(12, 5), Range::new(6, 0))]),
+            (
+                "Previous anchor is irrelevant for backward motions",
+                vec![(1, Range::new(12, 5), Range::new(5, 0))],
+            ),
             (
                 "    Starting from whitespace moves to first space in sequence",
                 vec![(1, Range::new(0, 4), Range::new(4, 0))],
             ),
-            ("Identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 20), Range::new(20, 0))]),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 20), Range::new(20, 0))],
+            ),
             (
                 "Jumping\n    \nback through a newline selects whitespace",
                 vec![(1, Range::new(0, 13), Range::new(12, 8))],
@@ -1020,8 +1326,10 @@ mod test {
                     (1, Range::new(10, 6), Range::new(6, 0)),
                 ],
             ),
-            (".._.._ punctuation is joined by underscores into a single block",
-                vec![(1, Range::new(0, 6), Range::new(6, 0))]),
+            (
+                ".._.._ punctuation is joined by underscores into a single block",
+                vec![(1, Range::new(0, 6), Range::new(6, 0))],
+            ),
             (
                 "Newlines\n\nare bridged seamlessly.",
                 vec![(1, Range::new(0, 10), Range::new(8, 0))],
@@ -1050,15 +1358,17 @@ mod test {
                 "\n\n\n\n\n", // Edge case of moving backwards in all newlines
                 vec![(1, Range::new(5, 5), Range::new(0, 0))],
             ),
-            ("   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
+            (
+                "   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
                 vec![
                     (1, Range::new(0, 8), Range::new(7, 4)),
                     (1, Range::new(7, 4), Range::new(3, 0)),
-                ]),
-            ("ヒーリ..クス multibyte characters behave as normal characters, including when interacting with punctuation",
-                vec![
-                    (1, Range::new(0, 8), Range::new(8, 0)),
-                ]),
+                ],
+            ),
+            (
+                "ヒーリ..クス multibyte characters behave as normal characters, including when interacting with punctuation",
+                vec![(1, Range::new(0, 8), Range::new(8, 0))],
+            ),
         ];
 
         for (sample, scenario) in tests {
@@ -1072,25 +1382,102 @@ mod test {
     #[test]
     fn test_behaviour_when_moving_to_end_of_next_words() {
         let tests = [
-            ("alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
+            (
+                "Basic forward motion from the start of a word to the end of it",
+                vec![(1, Range::new(0, 0), Range::new(0, 5))],
+            ),
+            (
+                "Basic forward motion from the end of a word to the end of the next",
+                vec![(1, Range::new(0, 5), Range::new(5, 13))],
+            ),
+            (
+                "Basic forward motion from the middle of a word to the end of it",
+                vec![(1, Range::new(2, 2), Range::new(2, 5))],
+            ),
+            (
+                "    Jumping to end of a word preceded by whitespace",
+                vec![(1, Range::new(0, 0), Range::new(0, 11))],
+            ),
+            // // Why do we want this behavior?  The current behavior fails this
+            // // test, but seems better and more consistent.
+            // (" Starting from a boundary advances the anchor",
+            //     vec![(1, Range::new(0, 0), Range::new(1, 9))]),
+            (
+                "Previous anchor is irrelevant for end of word motion",
+                vec![(1, Range::new(12, 2), Range::new(2, 8))],
+            ),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 0), Range::new(0, 28))],
+            ),
+            (
+                "Jumping\n    into starting whitespace selects up to the end of next word",
+                vec![(1, Range::new(0, 7), Range::new(8, 16))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
                 vec![
                     (1, Range::new(0, 0), Range::new(0, 12)),
                     (1, Range::new(0, 12), Range::new(12, 15)),
-                    (1, Range::new(12, 15), Range::new(15, 18))
-                ]),
-            (".._.._ punctuation is not joined by underscores into a single block",
-                vec![(1, Range::new(0, 0), Range::new(0, 2))]),
-            ("Jumping\n\n\n\n\n\n   from newlines to whitespace selects to end of next word.",
+                    (1, Range::new(12, 15), Range::new(15, 18)),
+                ],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
                 vec![
-                    (1, Range::new(0, 8), Range::new(13, 20)),
-                ]),
-            ("ヒーリクス multibyte characters behave as normal characters",
+                    (1, Range::new(0, 0), Range::new(0, 3)),
+                    (1, Range::new(0, 3), Range::new(3, 9)),
+                ],
+            ),
+            (
+                ".._.._ punctuation is not joined by underscores into a single block",
+                vec![(1, Range::new(0, 0), Range::new(0, 2))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 5)),
-                ]),
+                    (1, Range::new(0, 0), Range::new(0, 8)),
+                    (1, Range::new(0, 8), Range::new(10, 13)),
+                ],
+            ),
+            (
+                "Jumping\n\n\n\n\n\n   from newlines to whitespace selects to end of next word.",
+                vec![(1, Range::new(0, 8), Range::new(13, 20))],
+            ),
+            (
+                "A failed motion does not modify the range",
+                vec![(3, Range::new(37, 41), Range::new(37, 41))],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(0, 0), Range::new(16, 19))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(0, 0), Range::new(31, 41))],
+            ),
+            (
+                "", // Edge case of moving forward in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving forward in all newlines
+                vec![(1, Range::new(0, 0), Range::new(5, 5))],
+            ),
+            (
+                "\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
+                vec![
+                    (1, Range::new(0, 0), Range::new(1, 4)),
+                    (1, Range::new(1, 4), Range::new(5, 8)),
+                ],
+            ),
+            (
+                "ヒーリクス multibyte characters behave as normal characters",
+                vec![(1, Range::new(0, 0), Range::new(0, 5))],
+            ),
         ];
 
-        for (sample, scenario) in common_next_word_end_cases().into_iter().chain(tests) {
+        for (sample, scenario) in tests {
             for (count, begin, expected_end) in scenario.into_iter() {
                 let range = move_next_word_end(Rope::from(sample).slice(..), begin, count);
                 assert_eq!(range, expected_end, "Case failed: [{}]", sample);
@@ -1101,75 +1488,100 @@ mod test {
     #[test]
     fn test_behaviour_when_moving_to_end_of_previous_words() {
         let tests = [
-            ("Basic backward motion from the middle of a word",
-                vec![(1, Range::new(9, 9), Range::new(10, 5))]),
-            ("Starting from after boundary retreats the anchor",
-                vec![(1, Range::new(0, 14), Range::new(13, 8))]),
-            ("Jump     to end of a word succeeded by whitespace",
-                vec![(1, Range::new(11, 11), Range::new(11, 4))]),
-            ("    Jump to start of line from end of word preceded by whitespace",
-                vec![(1, Range::new(8, 8), Range::new(8, 0))]),
-            ("Previous anchor is irrelevant for backward motions",
-                vec![(1, Range::new(26, 12), Range::new(13, 8))]),
-            ("    Starting from whitespace moves to first space in sequence",
-                vec![(1, Range::new(0, 4), Range::new(4, 0))]),
-            ("Test identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 25), Range::new(25, 4))]),
-            ("Jumping\n    \nback through a newline selects whitespace",
-                vec![(1, Range::new(0, 13), Range::new(12, 8))]),
-            ("Jumping to start of word from the end selects the whole word",
-                vec![(1, Range::new(16, 16), Range::new(16, 10))]),
-            ("alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
+            (
+                "Basic backward motion from the middle of a word",
+                vec![(1, Range::new(9, 9), Range::new(9, 5))],
+            ),
+            (
+                "Starting from after boundary retreats the anchor",
+                vec![(1, Range::new(0, 14), Range::new(14, 13))],
+            ),
+            (
+                "Jump     to end of a word succeeded by whitespace",
+                vec![(1, Range::new(11, 11), Range::new(11, 4))],
+            ),
+            (
+                "    Jump to start of line from end of word preceded by whitespace",
+                vec![(1, Range::new(8, 8), Range::new(8, 0))],
+            ),
+            (
+                "Previous anchor is irrelevant for backward motions",
+                vec![(1, Range::new(26, 12), Range::new(12, 8))],
+            ),
+            (
+                "    Starting from whitespace moves to first space in sequence",
+                vec![(1, Range::new(0, 4), Range::new(4, 0))],
+            ),
+            (
+                "Test identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 25), Range::new(25, 4))],
+            ),
+            (
+                "Jumping\n    \nback through a newline selects whitespace",
+                vec![(1, Range::new(0, 13), Range::new(12, 8))],
+            ),
+            (
+                "Jumping to start of word from the end selects the whole word",
+                vec![(1, Range::new(16, 16), Range::new(16, 10))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are considered 'words' for the purposes of word motion",
                 vec![
-                    (1, Range::new(30, 30), Range::new(31, 21)),
+                    (1, Range::new(30, 30), Range::new(30, 21)),
                     (1, Range::new(31, 21), Range::new(21, 18)),
-                    (1, Range::new(21, 18), Range::new(18, 15))
-                ]),
-
-            ("...   ... punctuation and spaces behave as expected",
+                    (1, Range::new(21, 18), Range::new(18, 15)),
+                ],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
                 vec![
-                    (1, Range::new(0, 10), Range::new(9, 3)),
+                    (1, Range::new(0, 10), Range::new(10, 9)),
                     (1, Range::new(9, 3), Range::new(3, 0)),
-                ]),
-            (".._.._ punctuation is not joined by underscores into a single block",
-                vec![(1, Range::new(0, 5), Range::new(5, 3))]),
-            ("Newlines\n\nare bridged seamlessly.",
-                vec![
-                    (1, Range::new(0, 10), Range::new(8, 0)),
-                ]),
-            ("Jumping    \n\n\n\n\nback from within a newline group selects previous block",
-                vec![
-                    (1, Range::new(0, 13), Range::new(11, 7)),
-                ]),
-            ("Failed motions do not modify the range",
-                vec![
-                    (0, Range::new(3, 0), Range::new(3, 0)),
-                ]),
-            ("Multiple motions at once resolve correctly",
-                vec![
-                    (3, Range::new(24, 24), Range::new(16, 8)),
-                ]),
-            ("Excessive motions are performed partially",
-                vec![
-                    (999, Range::new(40, 40), Range::new(9, 0)),
-                ]),
-            ("", // Edge case of moving backwards in empty string
-                vec![
-                    (1, Range::new(0, 0), Range::new(0, 0)),
-                ]),
-            ("\n\n\n\n\n", // Edge case of moving backwards in all newlines
-                vec![
-                    (1, Range::new(5, 5), Range::new(0, 0)),
-                ]),
-            ("   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
+                ],
+            ),
+            (
+                ".._.._ punctuation is not joined by underscores into a single block",
+                vec![(1, Range::new(0, 5), Range::new(5, 3))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
+                vec![(1, Range::new(0, 10), Range::new(8, 0))],
+            ),
+            (
+                "Jumping    \n\n\n\n\nback from within a newline group selects previous block",
+                vec![(1, Range::new(0, 13), Range::new(11, 7))],
+            ),
+            (
+                "Failed motions do not modify the range",
+                vec![(0, Range::new(3, 0), Range::new(3, 0))],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(24, 24), Range::new(16, 8))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(40, 40), Range::new(9, 0))],
+            ),
+            (
+                "", // Edge case of moving backwards in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving backwards in all newlines
+                vec![(1, Range::new(5, 5), Range::new(0, 0))],
+            ),
+            (
+                "   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
                 vec![
                     (1, Range::new(0, 8), Range::new(7, 4)),
                     (1, Range::new(7, 4), Range::new(3, 0)),
-                ]),
-            ("Test ヒーリクス multibyte characters behave as normal characters",
-                vec![
-                    (1, Range::new(0, 10), Range::new(10, 4)),
-                ]),
+                ],
+            ),
+            (
+                "Test ヒーリクス multibyte characters behave as normal characters",
+                vec![(1, Range::new(0, 10), Range::new(10, 4))],
+            ),
         ];
 
         for (sample, scenario) in tests {
@@ -1184,46 +1596,84 @@ mod test {
     fn test_behaviour_when_moving_to_end_of_previous_sub_words() {
         let tests = [
             (
-                &["PrevSubwordEnd"][..],
+                "PrevSubwordEnd",
                 vec![
-                    (1, Range::new(13, 13), Range::new(14, 11)),
+                    (1, Range::new(13, 13), Range::new(13, 11)),
                     (1, Range::new(11, 11), Range::new(11, 4)),
                 ],
             ),
             (
-                &[
-                    "prev subword end",
-                    "Prev Subword End",
-                    "PREV SUBWORD END",
-                    "prev_subword_end",
-                    "Prev_Subword_End",
-                    "PREV_SUBWORD_END",
-                ][..],
+                "prev subword end",
                 vec![
-                    (1, Range::new(15, 15), Range::new(16, 12)),
+                    (1, Range::new(15, 15), Range::new(15, 12)),
                     (1, Range::new(12, 12), Range::new(12, 4)),
                 ],
             ),
             (
-                &[
-                    "prev__subword__end",
-                    "Prev__Subword__End",
-                    "PREV__SUBWORD__END",
-                ][..],
+                "Prev Subword End",
                 vec![
-                    (1, Range::new(17, 17), Range::new(18, 13)),
+                    (1, Range::new(15, 15), Range::new(15, 12)),
+                    (1, Range::new(12, 12), Range::new(12, 4)),
+                ],
+            ),
+            (
+                "PREV SUBWORD END",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 12)),
+                    (1, Range::new(12, 12), Range::new(12, 4)),
+                ],
+            ),
+            (
+                "prev_subword_end",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 12)),
+                    (1, Range::new(12, 12), Range::new(12, 4)),
+                ],
+            ),
+            (
+                "Prev_Subword_End",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 12)),
+                    (1, Range::new(12, 12), Range::new(12, 4)),
+                ],
+            ),
+            (
+                "PREV_SUBWORD_END",
+                vec![
+                    (1, Range::new(15, 15), Range::new(15, 12)),
+                    (1, Range::new(12, 12), Range::new(12, 4)),
+                ],
+            ),
+            (
+                "prev__subword__end",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 13)),
                     (1, Range::new(13, 13), Range::new(13, 4)),
-                    (1, Range::new(14, 14), Range::new(15, 13)),
+                    (1, Range::new(14, 14), Range::new(14, 13)),
+                ],
+            ),
+            (
+                "Prev__Subword__End",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 13)),
+                    (1, Range::new(13, 13), Range::new(13, 4)),
+                    (1, Range::new(14, 14), Range::new(14, 13)),
+                ],
+            ),
+            (
+                "PREV__SUBWORD__END",
+                vec![
+                    (1, Range::new(17, 17), Range::new(17, 13)),
+                    (1, Range::new(13, 13), Range::new(13, 4)),
+                    (1, Range::new(14, 14), Range::new(14, 13)),
                 ],
             ),
         ];
 
-        for (samples, scenario) in tests {
-            for &sample in samples {
-                for &(count, begin, expected_end) in &scenario {
-                    let range = move_prev_sub_word_end(Rope::from(sample).slice(..), begin, count);
-                    assert_eq!(range, expected_end, "Case failed: [{}]", sample);
-                }
+        for (sample, scenario) in tests {
+            for (count, begin, expected_end) in scenario.into_iter() {
+                let range = move_prev_sub_word_end(Rope::from(sample).slice(..), begin, count);
+                assert_eq!(range, expected_end, "Case failed: [{}]", sample);
             }
         }
     }
@@ -1231,23 +1681,98 @@ mod test {
     #[test]
     fn test_behaviour_when_moving_to_end_of_next_long_words() {
         let tests = [
-            ("alphanumeric.!,and.?=punctuation are treated the same way",
+            (
+                "Basic forward motion from the start of a word to the end of it",
+                vec![(1, Range::new(0, 0), Range::new(0, 5))],
+            ),
+            (
+                "Basic forward motion from the end of a word to the end of the next",
+                vec![(1, Range::new(0, 5), Range::new(5, 13))],
+            ),
+            (
+                "Basic forward motion from the middle of a word to the end of it",
+                vec![(1, Range::new(2, 2), Range::new(2, 5))],
+            ),
+            (
+                "    Jumping to end of a word preceded by whitespace",
+                vec![(1, Range::new(0, 0), Range::new(0, 11))],
+            ),
+            // // Why do we want this behavior?  The current behavior fails this
+            // // test, but seems better and more consistent.
+            // (" Starting from a boundary advances the anchor",
+            //     vec![(1, Range::new(0, 0), Range::new(1, 9))]),
+            (
+                "Previous anchor is irrelevant for end of word motion",
+                vec![(1, Range::new(12, 2), Range::new(2, 8))],
+            ),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 0), Range::new(0, 28))],
+            ),
+            (
+                "Jumping\n    into starting whitespace selects up to the end of next word",
+                vec![(1, Range::new(0, 7), Range::new(8, 16))],
+            ),
+            (
+                "alphanumeric.!,and.?=punctuation are treated the same way",
+                vec![(1, Range::new(0, 0), Range::new(0, 32))],
+            ),
+            (
+                "...   ... punctuation and spaces behave as expected",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 32)),
-                ]),
-            (".._.._ punctuation is joined by underscores into a single block",
-                vec![(1, Range::new(0, 0), Range::new(0, 6))]),
-            ("Jumping\n\n\n\n\n\n   from newlines to whitespace selects to end of next word.",
+                    (1, Range::new(0, 0), Range::new(0, 3)),
+                    (1, Range::new(0, 3), Range::new(3, 9)),
+                ],
+            ),
+            (
+                ".._.._ punctuation is joined by underscores into a single block",
+                vec![(1, Range::new(0, 0), Range::new(0, 6))],
+            ),
+            (
+                "Newlines\n\nare bridged seamlessly.",
                 vec![
-                    (1, Range::new(0, 9), Range::new(13, 20)),
-                ]),
-            ("ヒーリ..クス multibyte characters behave as normal characters, including  when they interact with punctuation",
+                    (1, Range::new(0, 0), Range::new(0, 8)),
+                    (1, Range::new(0, 8), Range::new(10, 13)),
+                ],
+            ),
+            (
+                "Jumping\n\n\n\n\n\n   from newlines to whitespace selects to end of next word.",
+                vec![(1, Range::new(0, 9), Range::new(13, 20))],
+            ),
+            (
+                "A failed motion does not modify the range",
+                vec![(3, Range::new(37, 41), Range::new(37, 41))],
+            ),
+            (
+                "Multiple motions at once resolve correctly",
+                vec![(3, Range::new(0, 0), Range::new(16, 19))],
+            ),
+            (
+                "Excessive motions are performed partially",
+                vec![(999, Range::new(0, 0), Range::new(31, 41))],
+            ),
+            (
+                "", // Edge case of moving forward in empty string
+                vec![(1, Range::new(0, 0), Range::new(0, 0))],
+            ),
+            (
+                "\n\n\n\n\n", // Edge case of moving forward in all newlines
+                vec![(1, Range::new(0, 0), Range::new(5, 5))],
+            ),
+            (
+                "\n   \n   \n Jumping through alternated space blocks and newlines selects the space blocks",
                 vec![
-                    (1, Range::new(0, 0), Range::new(0, 7)),
-                ]),
+                    (1, Range::new(0, 0), Range::new(1, 4)),
+                    (1, Range::new(1, 4), Range::new(5, 8)),
+                ],
+            ),
+            (
+                "ヒーリ..クス multibyte characters behave as normal characters, including  when they interact with punctuation",
+                vec![(1, Range::new(0, 0), Range::new(0, 7))],
+            ),
         ];
 
-        for (sample, scenario) in common_next_word_end_cases().into_iter().chain(tests) {
+        for (sample, scenario) in tests {
             for (count, begin, expected_end) in scenario.into_iter() {
                 let range = move_next_long_word_end(Rope::from(sample).slice(..), begin, count);
                 assert_eq!(range, expected_end, "Case failed: [{}]", sample);
@@ -1260,10 +1785,11 @@ mod test {
         let tests = [
             (
                 "Basic backward motion from the middle of a word",
-                vec![(1, Range::new(3, 3), Range::new(4, 0))],
+                vec![(1, Range::new(3, 3), Range::new(3, 0))],
             ),
-            ("Starting from after boundary retreats the anchor",
-                vec![(1, Range::new(0, 9), Range::new(8, 0))],
+            (
+                "Starting from after boundary retreats the anchor",
+                vec![(1, Range::new(0, 9), Range::new(9, 8))],
             ),
             (
                 "Jump    to end of a word succeeded by whitespace",
@@ -1273,14 +1799,18 @@ mod test {
                 "    Jump to start of line from end of word preceded by whitespace",
                 vec![(1, Range::new(3, 4), Range::new(4, 0))],
             ),
-            ("Previous anchor is irrelevant for backward motions",
-                vec![(1, Range::new(12, 5), Range::new(6, 0))]),
+            (
+                "Previous anchor is irrelevant for backward motions",
+                vec![(1, Range::new(12, 5), Range::new(5, 0))],
+            ),
             (
                 "    Starting from whitespace moves to first space in sequence",
                 vec![(1, Range::new(0, 4), Range::new(4, 0))],
             ),
-            ("Identifiers_with_underscores are considered a single word",
-                vec![(1, Range::new(0, 20), Range::new(20, 0))]),
+            (
+                "Identifiers_with_underscores are considered a single word",
+                vec![(1, Range::new(0, 20), Range::new(20, 0))],
+            ),
             (
                 "Jumping\n    \nback through a newline selects whitespace",
                 vec![(1, Range::new(0, 13), Range::new(12, 8))],
@@ -1296,12 +1826,14 @@ mod test {
             (
                 "...   ... punctuation and spaces behave as expected",
                 vec![
-                    (1, Range::new(0, 10), Range::new(9, 3)),
-                    (1, Range::new(10, 6), Range::new(7, 3)),
+                    (1, Range::new(0, 10), Range::new(10, 9)),
+                    (1, Range::new(10, 6), Range::new(6, 3)),
                 ],
             ),
-            (".._.._ punctuation is joined by underscores into a single block",
-                vec![(1, Range::new(0, 6), Range::new(6, 0))]),
+            (
+                ".._.._ punctuation is joined by underscores into a single block",
+                vec![(1, Range::new(0, 6), Range::new(6, 0))],
+            ),
             (
                 "Newlines\n\nare bridged seamlessly.",
                 vec![(1, Range::new(0, 10), Range::new(8, 0))],
@@ -1330,15 +1862,17 @@ mod test {
                 "\n\n\n\n\n", // Edge case of moving backwards in all newlines
                 vec![(1, Range::new(5, 5), Range::new(0, 0))],
             ),
-            ("   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
+            (
+                "   \n   \nJumping back through alternated space blocks and newlines selects the space blocks",
                 vec![
                     (1, Range::new(0, 8), Range::new(7, 4)),
                     (1, Range::new(7, 4), Range::new(3, 0)),
-                ]),
-            ("ヒーリ..クス multibyte characters behave as normal characters, including when interacting with punctuation",
-                vec![
-                    (1, Range::new(0, 8), Range::new(7, 0)),
-                ]),
+                ],
+            ),
+            (
+                "ヒーリ..クス multibyte characters behave as normal characters, including when interacting with punctuation",
+                vec![(1, Range::new(0, 8), Range::new(8, 7))],
+            ),
         ];
 
         for (sample, scenario) in tests {
@@ -1351,20 +1885,21 @@ mod test {
 
     #[test]
     fn test_behaviour_when_moving_to_prev_paragraph_single() {
+        // With beam cursor semantics, use zero-width ranges
         let tests = [
             ("#[|]#", "#[|]#"),
-            ("#[s|]#tart at\nfirst char\n", "#[|s]#tart at\nfirst char\n"),
-            ("start at\nlast char#[\n|]#", "#[|start at\nlast char\n]#"),
+            ("s#[|]#tart at\nfirst char\n", "#[|s]#tart at\nfirst char\n"),
+            ("start at\nlast char\n#[|]#", "#[|start at\nlast char\n]#"),
             (
-                "goto\nfirst\n\n#[p|]#aragraph",
+                "goto\nfirst\n\np#[|]#aragraph",
+                "goto\nfirst\n\n#[|p]#aragraph",
+            ),
+            (
+                "goto\nfirst\n\n#[|]#paragraph",
                 "#[|goto\nfirst\n\n]#paragraph",
             ),
             (
-                "goto\nfirst\n#[\n|]#paragraph",
-                "#[|goto\nfirst\n\n]#paragraph",
-            ),
-            (
-                "goto\nsecond\n\np#[a|]#ragraph",
+                "goto\nsecond\n\npa#[|]#ragraph",
                 "goto\nsecond\n\n#[|pa]#ragraph",
             ),
             (
@@ -1385,13 +1920,14 @@ mod test {
 
     #[test]
     fn test_behaviour_when_moving_to_prev_paragraph_double() {
+        // With beam cursor semantics, use zero-width ranges
         let tests = [
             (
-                "on#[e|]#\n\ntwo\n\nthree\n\n",
+                "one#[|]#\n\ntwo\n\nthree\n\n",
                 "#[|one]#\n\ntwo\n\nthree\n\n",
             ),
             (
-                "one\n\ntwo\n\nth#[r|]#ee\n\n",
+                "one\n\ntwo\n\nthr#[|]#ee\n\n",
                 "one\n\n#[|two\n\nthr]#ee\n\n",
             ),
         ];
@@ -1431,32 +1967,36 @@ mod test {
 
     #[test]
     fn test_behaviour_when_moving_to_next_paragraph_single() {
+        // With beam cursor semantics, cursor positions are zero-width ranges
+        // and movements create selections from cursor to new position
         let tests = [
             ("#[|]#", "#[|]#"),
-            ("#[s|]#tart at\nfirst char\n", "#[start at\nfirst char\n|]#"),
-            ("start at\nlast char#[\n|]#", "start at\nlast char#[\n|]#"),
+            // Cursor at position 0, move to end of paragraph
+            ("#[|]#start at\nfirst char\n", "#[start at\nfirst char\n|]#"),
+            // Cursor at end of document, no movement
+            ("start at\nlast char\n#[|]#", "start at\nlast char\n#[|]#"),
             (
-                "a\nb\n\n#[g|]#oto\nthird\n\nparagraph",
+                "a\nb\n\n#[|]#goto\nthird\n\nparagraph",
                 "a\nb\n\n#[goto\nthird\n\n|]#paragraph",
             ),
             (
-                "a\nb\n#[\n|]#goto\nthird\n\nparagraph",
-                "a\nb\n\n#[goto\nthird\n\n|]#paragraph",
+                "a\nb\n#[|]#goto\nthird\n\nparagraph",
+                "a\nb\n#[goto\nthird\n\n|]#paragraph",
             ),
             (
-                "a\nb#[\n|]#\n\ngoto\nsecond\n\nparagraph",
+                "a\nb#[|]#\n\ngoto\nsecond\n\nparagraph",
                 "a\nb#[\n\n|]#goto\nsecond\n\nparagraph",
             ),
             (
-                "here\n\nhave\n#[m|]#ultiple\nparagraph\n\n\n\n\n",
+                "here\n\nhave\n#[|]#multiple\nparagraph\n\n\n\n\n",
                 "here\n\nhave\n#[multiple\nparagraph\n\n\n\n\n|]#",
             ),
             (
-                "#[t|]#ext\n\n\nafter two blank lines\n\nmore text\n",
+                "#[|]#text\n\n\nafter two blank lines\n\nmore text\n",
                 "#[text\n\n\n|]#after two blank lines\n\nmore text\n",
             ),
             (
-                "#[text\n\n\n|]#after two blank lines\n\nmore text\n",
+                "text\n\n\n#[|]#after two blank lines\n\nmore text\n",
                 "text\n\n\n#[after two blank lines\n\n|]#more text\n",
             ),
         ];
@@ -1473,13 +2013,14 @@ mod test {
 
     #[test]
     fn test_behaviour_when_moving_to_next_paragraph_double() {
+        // With beam cursor semantics, use zero-width ranges
         let tests = [
             (
-                "one\n\ntwo\n\nth#[r|]#ee\n\n",
+                "one\n\ntwo\n\nth#[|]#ree\n\n",
                 "one\n\ntwo\n\nth#[ree\n\n|]#",
             ),
             (
-                "on#[e|]#\n\ntwo\n\nthree\n\n",
+                "on#[|]#e\n\ntwo\n\nthree\n\n",
                 "on#[e\n\ntwo\n\n|]#three\n\n",
             ),
         ];

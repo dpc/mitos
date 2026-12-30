@@ -1068,12 +1068,25 @@ pub enum StatusLineElement {
 
 /// Cursor shapes for each editor mode.
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CursorShapeConfig {
+    /// Shape in Normal mode.
     pub normal: CursorKind,
+    /// Shape in Select mode.
     pub select: CursorKind,
+    /// Shape in Insert mode.
     pub insert: CursorKind,
+}
+
+impl Default for CursorShapeConfig {
+    fn default() -> Self {
+        Self {
+            normal: CursorKind::Bar,
+            select: CursorKind::Bar,
+            insert: CursorKind::Bar,
+        }
+    }
 }
 
 /// bufferline render modes
@@ -2005,11 +2018,19 @@ mod tests {
 
     #[test]
     fn cursor_shapes_default_each_omitted_mode() {
-        let shapes: CursorShapeConfig = toml::from_str("insert = 'bar'").unwrap();
-        assert_eq!(shapes.normal, CursorKind::Block);
-        assert_eq!(shapes.select, CursorKind::Block);
-        assert_eq!(shapes.insert, CursorKind::Bar);
-        round_trip(&shapes);
+        use CursorKind::{Bar, Block, Underline};
+        for (input, expected) in [
+            ("", [Bar, Bar, Bar]),
+            ("select = 'block'", [Bar, Block, Bar]),
+            (
+                "normal = 'block'\nselect = 'bar'\ninsert = 'underline'",
+                [Block, Bar, Underline],
+            ),
+        ] {
+            let shapes: CursorShapeConfig = toml::from_str(input).unwrap();
+            assert_eq!([shapes.normal, shapes.select, shapes.insert], expected);
+            round_trip(&shapes);
+        }
         assert!(toml::from_str::<CursorShapeConfig>("unknown = 'bar'").is_err());
     }
 
@@ -2034,7 +2055,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.block_rendering, BlockCursorRendering::Native);
         assert_eq!(config.native_color, NativeCursorColor::Theme);
-        assert_eq!(config.shape.normal, CursorKind::Block);
+        assert_eq!(config.shape.normal, CursorKind::Bar);
         assert_eq!(config.shape.insert, CursorKind::Bar);
         round_trip(&config);
         for value in ["'invalid'", "true", "42"] {

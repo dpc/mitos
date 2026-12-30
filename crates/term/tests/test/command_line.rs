@@ -687,6 +687,69 @@ async fn variable_expansion() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn edge_variable_expansion_at_points_and_eof() -> anyhow::Result<()> {
+    async fn check(input: &str, command: &str, expected: &str) -> anyhow::Result<()> {
+        let mut app = AppBuilder::new().with_input_text(input).build()?;
+        test_key_sequence(
+            &mut app,
+            Some(&format!("{command}<ret>")),
+            Some(&|app| {
+                let (status, severity) = app.editor.get_status().unwrap();
+                assert_eq!(*severity, Severity::Info);
+                assert_eq!(status.as_ref(), expected);
+            }),
+            false,
+        )
+        .await
+    }
+
+    check(
+        "é#[|]#🦀",
+        ":echo \"%{cursor_line}:%{cursor_column}:%{selection}\"",
+        "1:2:",
+    )
+    .await?;
+    check(
+        "é🦀#[|]#",
+        ":echo \"%{cursor_line}:%{cursor_column}:%{selection}\"",
+        "1:3:",
+    )
+    .await?;
+    check(
+        "a#[|]#\nβ",
+        ":echo \"%{cursor_line}:%{cursor_column}:%{selection}\"",
+        "1:2:",
+    )
+    .await?;
+    check(
+        "a\n#[|]#β",
+        ":echo \"%{cursor_line}:%{cursor_column}:%{selection}\"",
+        "2:1:",
+    )
+    .await?;
+    check(
+        "a\nβ#[|]#",
+        ":echo \"%{selection_line_start}:%{selection_line_end}\"",
+        "2:2",
+    )
+    .await?;
+    check(
+        "a#[|]#\nβ",
+        ":echo \"%{selection_line_start}:%{selection_line_end}\"",
+        "1:1",
+    )
+    .await?;
+    check(
+        "a\n#[|]#β",
+        ":echo \"%{selection_line_start}:%{selection_line_end}\"",
+        "2:2",
+    )
+    .await?;
+    check("#[é|]#🦀", ":echo %{selection}", "é").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unicode_expansion() -> anyhow::Result<()> {
     test_statusline(r#":echo %u{20}"#, " ", Severity::Info).await?;
     test_statusline(r#":echo %u{0020}"#, " ", Severity::Info).await?;
@@ -936,8 +999,11 @@ async fn goto_preview_cancellation_restores_its_original_selection() -> anyhow::
 async fn goto_confirmation_records_the_selection_before_previewing() -> anyhow::Result<()> {
     let mut app = goto_preview_app()?;
     goto_keys(&mut app, ":goto 3<ret>").await?;
-    let (_, doc) = view::current_ref!(app.editor);
-    assert_goto_cursor(&app, doc.text().line_to_char_idx(2));
+    let (view, doc) = view::current_ref!(app.editor);
+    assert_eq!(
+        doc.selection(view.id),
+        &Selection::point(doc.text().line_to_char_idx(2))
+    );
     goto_keys(&mut app, "<C-o>").await?;
     assert_goto_cursor(&app, 1);
     assert!(app.close().await.is_empty());
@@ -1860,7 +1926,7 @@ async fn wasm_completions_use_the_native_menu_preview_and_acceptance() -> anyhow
         "lang",
         include_bytes!("../../../plugins/tests/fixtures/interactions.wasm"),
     )?;
-    let mut app = AppBuilder::new().with_input_text("p#[|l]#\n").build()?;
+    let mut app = AppBuilder::new().with_input_text("pl#[|]#\n").build()?;
     load_plugins(&mut app, root.path()).await?;
     let text = |app: &term::application::TestApplication| {
         view::current_ref!(&app.editor).1.text().to_string()
@@ -1875,7 +1941,7 @@ async fn wasm_completions_use_the_native_menu_preview_and_acceptance() -> anyhow
     keys(&mut app, "u").await?;
     assert_eq!(text(&app).trim_end(), "pl");
 
-    keys(&mut app, "ghla<C-x>").await?;
+    keys(&mut app, "gh2la<C-x>").await?;
     wait_for_plugin_text(&mut app, "planet").await?;
     keys(&mut app, "<C-n>").await?;
     let package = app

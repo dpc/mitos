@@ -4,10 +4,11 @@ use crate::{editing::EditError, Document, ViewId};
 use editor_core::{
     comment::{self, BlockCommentToken},
     line_ending::line_end_char_index,
+    selection::byte_range_at_edge,
     Range, Rope, RopeSlice, Selection, SmallVec, Tendril, Transaction,
 };
 use std::cell::LazyCell;
-use stdx::rope::{RopeExt as _, LINE_TYPE};
+use stdx::rope::{RopeExt as _, RopeSliceExt as _, LINE_TYPE};
 
 /// Reorder selected contents while retaining primary-selection and undo bookkeeping.
 pub fn reorder_selection_contents(
@@ -22,7 +23,7 @@ pub fn reorder_selection_contents(
         strategy,
         count,
     ) {
-        let selection = selection.map(transaction.changes());
+        let selection = selection.map_no_normalize(transaction.changes());
         super::apply(doc, &transaction.with_selection(selection), view_id)?;
     }
     Ok(())
@@ -61,16 +62,32 @@ pub fn join_selections(
     view_id: ViewId,
     select_space: bool,
 ) -> Result<(), EditError> {
+    join_selections_impl(doc, view_id, true, select_space)
+}
+
+/// Join selected lines without inserting a space.
+pub fn join_selections_no_space(doc: &mut Document, view_id: ViewId) -> Result<(), EditError> {
+    join_selections_impl(doc, view_id, false, false)
+}
+
+fn join_selections_impl(
+    doc: &mut Document,
+    view_id: ViewId,
+    insert_space: bool,
+    select_space: bool,
+) -> Result<(), EditError> {
     use editor_core::movement::skip_while;
     let text = doc.text();
     let slice = text.slice(..);
 
     let mut changes = Vec::new();
+    // A trailing empty line is not a join target: preserve the final line ending.
+    let last_line = slice.char_to_line_idx(slice.len_chars().saturating_sub(1));
 
     for selection in doc.selection(view_id) {
         let (start, mut end) = selection.line_range(slice);
         if start == end {
-            end = (end + 1).min(text.len_lines(stdx::rope::LINE_TYPE) - 1);
+            end = (end + 1).min(last_line);
         }
         let lines = start..end;
 
@@ -99,7 +116,7 @@ pub fn join_selections(
                 }
             }
 
-            let separator = if end == line_end_char_index(&slice, line + 1) {
+            let separator = if !insert_space || end == line_end_char_index(&slice, line + 1) {
                 // the joining line contains only space-characters => don't include a whitespace when joining
                 None
             } else {
@@ -117,14 +134,15 @@ pub fn join_selections(
     changes.sort_unstable_by_key(|(from, _to, _text)| *from);
     changes.dedup();
 
-    // select inserted spaces
+    // Place points before each inserted space.
     let transaction = if select_space {
         let mut offset: usize = 0;
         let ranges: SmallVec<_> = changes
             .iter()
             .filter_map(|change| {
                 if change.2.is_some() {
-                    let range = Range::point(change.0 - offset);
+                    let start = change.0 - offset;
+                    let range = Range::point(start);
                     offset += change.1 - change.0 - 1; // -1 adjusts for the replacement of the range by a space
                     Some(range)
                 } else {
@@ -193,14 +211,15 @@ fn toggle_comments_impl(
         .selection(view_id)
         .primary()
         .cursor(doc.text().slice(..));
-    let byte_pos = doc.text().char_to_byte_idx(cursor);
+    let byte_range = byte_range_at_edge(doc.text().slice(..), cursor)
+        .expect("stored cursor edge must be within the document");
     // Resolve the comment tokens from the enclosing injection layer that owns the comment,
     // not the innermost layer at the cursor. Prefer the innermost layer that defines
     // *line* comment tokens, falling back to the innermost layer with block tokens.
     let mut line_layer = None;
     let mut block_layer = None;
     if let Some(syntax) = doc.syntax() {
-        for layer in syntax.layers_for_byte_range(byte_pos as u32, byte_pos as u32) {
+        for layer in syntax.layers_for_byte_span(byte_range) {
             let language = syntax.layer(layer).language;
             let config = loader.language(language).config();
             if config.comment_tokens.is_some() {
@@ -348,14 +367,50 @@ pub fn continued_line_comment_token<'a>(
     line_num: usize,
     byte_pos: usize,
 ) -> Option<&'a str> {
+    if line_num == 0 && text.starts_with("#!") {
+        return None;
+    }
     line_comment_token(doc, text, line_num, byte_pos, |lang, byte| {
-        let start = byte as u32;
-        doc.syntax().is_none_or(|syntax| {
-            syntax
-                .comment_prefixes(text, doc.syntax_loader(), std::iter::once(start..start + 1))
+        let Some(syntax) = doc.syntax() else {
+            return true;
+        };
+        let Some(span) = comment_span_at_byte(text, byte) else {
+            return false;
+        };
+        let Ok(start) = u32::try_from(span.start) else {
+            return false;
+        };
+        let Some(end) = start.checked_add(1) else {
+            return false;
+        };
+        let loader = doc.syntax_loader();
+        // A raw highlight can start on an earlier line (e.g. a multiline
+        // string). Check the relevant comment captures before relying on
+        // highlight classification at the prefix itself.
+        let in_comment = syntax
+            .layers_for_byte_span(span)
+            .filter_map(|layer| {
+                let layer = syntax.layer(layer);
+                let root = layer.tree()?.root_node();
+                loader.textobject_query(layer.language)?.capture_covers(
+                    "comment.around",
+                    &root,
+                    text,
+                    start,
+                )
+            })
+            .reduce(|a, b| a || b);
+        in_comment != Some(false)
+            && syntax
+                .comment_prefixes(text, loader, std::iter::once(start..end))
                 .is_comment(lang, byte)
-        })
     })
+}
+
+fn comment_span_at_byte(text: RopeSlice, byte: usize) -> Option<std::ops::Range<usize>> {
+    let edge = text.try_byte_to_char_idx(byte).ok()?;
+    let span = byte_range_at_edge(text, edge).ok()?;
+    (!span.is_empty()).then_some(span)
 }
 
 fn line_comment_token<'a>(
@@ -368,7 +423,8 @@ fn line_comment_token<'a>(
     let loader = doc.syntax_loader();
     if let Some(syntax) = doc.syntax() {
         let mut token = None;
-        for layer in syntax.layers_for_byte_range(byte_pos as u32, byte_pos as u32) {
+        let span = comment_span_at_byte(text, byte_pos)?;
+        for layer in syntax.layers_for_byte_span(span) {
             let lang = syntax.layer(layer).language;
             let config = loader.language(lang).config();
             if let Some(tokens) = config.comment_tokens.as_ref()
@@ -455,6 +511,16 @@ mod join_tests {
     use editor_core::test;
 
     #[tokio::test]
+    async fn join_without_space_preserves_final_newline_and_the_cursor_edge() {
+        let (mut doc, view) = document_and_view("a#[|]#b\r\n    界\r\n");
+        join_selections_no_space(&mut doc, view.id).unwrap();
+        assert_eq!(doc.text(), "ab界\r\n");
+        assert_eq!(doc.selection(view.id).primary(), Range::point(1));
+        join_selections_no_space(&mut doc, view.id).unwrap();
+        assert_eq!(doc.text(), "ab界\r\n");
+    }
+
+    #[tokio::test]
     async fn joining_whitespace_and_selecting_inserted_spaces() {
         for (input, select_space, count, expected) in [
             ("#[a|]#bc\ndef\n", false, 1, "#[a|]#bc def\n"),
@@ -464,16 +530,16 @@ mod join_tests {
                 "#[a\n\nb\n\nc\n\nd\n\ne|]#\n",
                 true,
                 1,
-                "a#[ |]#b#( |)#c#( |)#d#( |)#e\n",
+                "a#[|]# b#(|)# c#(|)# d#(|)# e\n",
             ),
-            ("#[a|]#bc\ndef\n", true, 1, "abc#[ |]#def\n"),
+            ("#[a|]#bc\ndef\n", true, 1, "abc#[|]# def\n"),
             ("#[a|]#bc\n\ndef\n", true, 1, "#[a|]#bc\ndef\n"),
-            ("#[a|]#bc\n\n    def\n", true, 2, "abc#[ |]#def\n"),
+            ("#[a|]#bc\n\n    def\n", true, 2, "abc#[|]# def\n"),
             (
                 "#[aaa   \n\nbb  \n\nc |]#\n",
                 true,
                 1,
-                "aaa   #[ |]#bb  #( |)#c \n",
+                "aaa   #[|]# bb  #(|)# c \n",
             ),
         ] {
             let (mut doc, view) = document_and_view(input);

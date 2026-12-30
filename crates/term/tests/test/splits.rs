@@ -637,7 +637,7 @@ async fn paste_dismisses_resize_mode_and_restores_the_layout() -> anyhow::Result
     keys(&mut app, "iY<esc>").await?;
     assert_eq!(
         view::current_ref!(app.editor).1.text().to_string(),
-        format!("YX{}", editor_core::NATIVE_LINE_ENDING.as_str())
+        format!("XY{}", editor_core::NATIVE_LINE_ENDING.as_str())
     );
     helpers::assert_status_not_error(&app.editor);
     Ok(())

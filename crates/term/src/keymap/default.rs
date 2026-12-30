@@ -276,6 +276,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         ">" => indent,
         "<" => unindent,
         "=" => format_selections,
+        "+" => join_selections_no_space,
         "J" => join_lines,
         "A-J" => join_lines_and_select_spaces,
         "K" => keep_selections,

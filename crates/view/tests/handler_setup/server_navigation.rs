@@ -136,6 +136,6 @@ async fn hidden_locations_follow_edits_and_are_consumed_when_the_document_is_dis
         .set_selection(view_id, Selection::point(0));
     f.editor.switch(target, Action::VerticalSplit);
     let (view, doc) = current_ref!(f.editor);
-    assert_eq!(doc.selection(view.id), &Selection::single(0, 1));
+    assert_eq!(doc.selection(view.id), &Selection::point(0));
     Ok(())
 }

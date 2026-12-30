@@ -384,7 +384,7 @@ mod rendering_tests {
         let mut expected = Buffer::empty(area);
         let config = editor.config();
         let overlays = || {
-            vec![highlights::selection_highlights(
+            highlights::selection_highlights(
                 editor.mode(),
                 doc.into(),
                 view,
@@ -392,7 +392,9 @@ mod rendering_tests {
                 &config.cursor,
                 true,
                 true,
-            )]
+            )
+            .overlays
+            .into()
         };
         let layout = view.layout(doc, Some(&editor.theme));
         let ranges = layout.visible_byte_ranges();

@@ -14,14 +14,21 @@ async fn replace_selections() -> anyhow::Result<()> {
             "<A-r>é界$1(<ret>",
             "#[é界$1(|]# #(é界$1(|)#",
         ),
-        ("#[hello|]#\n", "<A-r><ret>", "#[\n|]#"),
+        ("#[hello|]#\n", "<A-r><ret>", "#[|]#\n"),
     ] {
         test((input, keys, output)).await?;
     }
     test((
-        "foo#[|]#",
+        "foo#[|]#界",
         "<A-r>x<ret>",
         "foo#[x|]#",
+        LineFeedHandling::AsIs,
+    ))
+    .await?;
+    test((
+        "foo#[|]#",
+        "<A-r>x<ret>",
+        "foo#[|]#",
         LineFeedHandling::AsIs,
     ))
     .await?;
@@ -87,7 +94,7 @@ async fn replace_commits_once_and_undoes_once() -> anyhow::Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 async fn replace_cancel_and_repeat() -> anyhow::Result<()> {
     test(("#[foo|]# bar", "<A-r>ignored<esc>", "#[foo|]# bar")).await?;
-    test(("#[a|]#bc", "<A-r><ret>.", "#[c|]#")).await?;
+    test(("#[a|]#bc", "<A-r><ret>.", "#[|]#c")).await?;
     test((
         "#[foo|]# bar",
         "<A-r>x<ret>2lmiw<A-r>ignored<esc>.",
@@ -102,7 +109,7 @@ async fn replace_cancel_preserves_insert_repeat() -> anyhow::Result<()> {
     test((
         "#[foo|]# bar",
         "cX<esc>2lmiw<A-r>ignored<esc>.",
-        "X X#[\n|]#",
+        "X X#[|]#\n",
     ))
     .await?;
     Ok(())
@@ -113,7 +120,7 @@ async fn insert_after_replace_updates_repeat() -> anyhow::Result<()> {
     test((
         "#[foo|]# bar baz",
         "<A-r>x<ret>2lmiwcY<esc>2lmiw.",
-        "x Y Y#[\n|]#",
+        "x Y Y#[|]#\n",
     ))
     .await?;
     Ok(())
@@ -121,7 +128,7 @@ async fn insert_after_replace_updates_repeat() -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replace_from_select_mode() -> anyhow::Result<()> {
-    test(("#[foo|]# bar", "v<A-r>x<ret>l", "x#[ |]#bar")).await?;
+    test(("#[|]#foo bar", "v3l<A-r>x<ret>l", "x#[ |]#bar")).await?;
     Ok(())
 }
 

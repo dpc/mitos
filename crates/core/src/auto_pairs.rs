@@ -177,6 +177,10 @@ pub fn handle_delete(doc: &Rope, range: &Range) -> Option<(Deletion, Range)> {
     let end_prev = graphemes::prev_grapheme_boundary(text, cursor);
 
     let delete = (end_prev, end_next);
+    if range.is_empty() {
+        return Some((delete, Range::point(end_prev)));
+    }
+
     let size_delete = end_next - end_prev;
     let next_head = graphemes::next_grapheme_boundary(text, range.head) - size_delete;
 
@@ -247,6 +251,15 @@ fn prev_char(doc: &Rope, pos: usize) -> Option<char> {
 
 /// calculate what the resulting range should be for an auto pair insertion
 fn get_next_range(doc: &Rope, start_range: &Range, len_inserted: usize) -> Range {
+    if start_range.is_empty() {
+        let cursor = if len_inserted == 0 {
+            graphemes::next_grapheme_boundary(doc.slice(..), start_range.head)
+        } else {
+            start_range.head + 1
+        };
+        return Range::point(cursor);
+    }
+
     // When the character under the cursor changes due to complete pair
     // insertion, we must look backward a grapheme and then add the length
     // of the insertion to put the resulting cursor in the right place, e.g.
@@ -262,11 +275,6 @@ fn get_next_range(doc: &Rope, start_range: &Range, len_inserted: usize) -> Range
     //
     // [foo]\r\n - anchor: 0, head: 3
     // [foo(])\r\n - anchor: 0, head: 5
-
-    // inserting at the very end of the document after the last newline
-    if start_range.head == doc.len_chars() && start_range.anchor == doc.len_chars() {
-        return Range::new(start_range.anchor + 1, start_range.head + 1);
-    }
 
     let doc_slice = doc.slice(..);
     let single_grapheme = start_range.is_single_grapheme(doc_slice);
@@ -317,9 +325,6 @@ fn get_next_range(doc: &Rope, start_range: &Range, len_inserted: usize) -> Range
     };
 
     let end_anchor = match (start_range.len(), start_range.direction()) {
-        // if we have a zero width cursor, it shifts to the same number
-        (0, _) => end_head,
-
         // If we are inserting for a regular one-width cursor, the anchor
         // moves with the head. This is the fast path for ASCII.
         (1, Direction::Forward) => end_head - 1,

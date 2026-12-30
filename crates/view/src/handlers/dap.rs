@@ -1,8 +1,10 @@
 use crate::editor::Action;
-use crate::{align_view, debugger::source, Align, Editor};
+use crate::{debugger::source, Editor};
 use dap::{self as dap, DebugAdapterId, Payload};
 
+/// Open a local adapter source and move to the selected stack frame.
 pub fn jump_to_stack_frame(editor: &mut Editor, frame: &dap::StackFrame) {
+    let mode = editor.mode();
     if source::line_index(frame.line).is_none() {
         return;
     }
@@ -17,11 +19,7 @@ pub fn jump_to_stack_frame(editor: &mut Editor, frame: &dap::StackFrame) {
 
     let (view, doc) = current!(editor);
 
-    let Some(selection) = source::frame_selection(doc.text(), frame) else {
-        return;
-    };
-    doc.set_selection(view.id, selection);
-    align_view(doc, view, Align::Center);
+    source::place_frame(doc, view, frame, mode);
 }
 
 impl Editor {

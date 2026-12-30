@@ -120,7 +120,7 @@ pub fn generate_transaction_from_completion_edit(
     .expect("transaction must be valid for primary selection");
     let removed_text = text.slice_chars(removed_start..removed_end);
 
-    let (transaction, mut selection) = Transaction::change_by_selection_ignore_overlapping(
+    let (transaction, selection) = Transaction::change_by_selection_ignore_overlapping(
         doc,
         selection,
         |range| {
@@ -134,7 +134,7 @@ pub fn generate_transaction_from_completion_edit(
     if transaction.changes().is_empty() {
         return transaction;
     }
-    selection = selection.map(transaction.changes());
+    let selection = selection.map_no_normalize(transaction.changes());
     transaction.with_selection(selection)
 }
 
@@ -256,6 +256,35 @@ mod native_prefix_tests {
 mod lsp_prefix_tests {
     use super::*;
     use editor_core::indent::IndentStyle;
+    #[test]
+    fn completion_replaces_relative_to_the_head_and_keeps_eof_a_point() {
+        let mut doc = Rope::from("abécd");
+        let transaction = generate_transaction_from_completion_edit(
+            &doc,
+            &Selection::single(1, 3),
+            Some((0, 1)),
+            false,
+            "🦀".into(),
+        );
+        assert!(transaction.apply(&mut doc));
+        assert_eq!(doc, "abé🦀d");
+
+        let eof = doc.len_chars();
+        let transaction = generate_transaction_from_completion_edit(
+            &doc,
+            &Selection::point(eof),
+            Some((0, 0)),
+            false,
+            "β".into(),
+        );
+        assert!(transaction.apply(&mut doc));
+        assert_eq!(doc, "abé🦀dβ");
+        assert_eq!(
+            transaction.selection(),
+            Some(&Selection::point(doc.len_chars()))
+        );
+    }
+
     /// Completes `new_text` with a single cursor at `cursor`.
     fn complete_with(
         doc: &str,

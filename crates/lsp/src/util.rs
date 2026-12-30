@@ -164,6 +164,44 @@ mod tests {
     }
 
     #[test]
+    fn protocol_ranges_preserve_direction_independent_bounds_and_points() {
+        let text = Rope::from("aé🦀\nβ");
+        let first = lsp::Position::new(0, 1);
+        for (encoding, last) in [
+            (OffsetEncoding::Utf8, lsp::Position::new(1, 2)),
+            (OffsetEncoding::Utf16, lsp::Position::new(1, 1)),
+            (OffsetEncoding::Utf32, lsp::Position::new(1, 1)),
+        ] {
+            let expected = lsp::Range::new(first, last);
+            assert_eq!(
+                range_to_lsp_range(&text, Range::new(1, 5), encoding),
+                expected
+            );
+            assert_eq!(
+                range_to_lsp_range(&text, Range::new(5, 1), encoding),
+                expected
+            );
+            assert_eq!(
+                lsp_range_to_range(&text, expected, encoding),
+                Some(Range::new(1, 5))
+            );
+
+            for edge in 0..=text.len_chars() {
+                let position = pos_to_lsp_pos(&text, edge, encoding);
+                let range = lsp::Range::new(position, position);
+                assert_eq!(
+                    range_to_lsp_range(&text, Range::point(edge), encoding),
+                    range
+                );
+                assert_eq!(
+                    lsp_range_to_range(&text, range, encoding),
+                    Some(Range::point(edge))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn converts_lsp_pos_to_pos() {
         macro_rules! test_case {
             ($doc:expr, ($x:expr, $y:expr) => $want:expr) => {
