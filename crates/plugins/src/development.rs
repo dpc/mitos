@@ -14,7 +14,6 @@ pub const BUILD_OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 pub fn init_project(directory: &Path) -> Result<&str> {
     let id = crate::package_name(directory)?;
     let version = crate::API_VERSION;
-    let revision = "26359e2f27b079c81a5338e52d6bb65d0627917b";
     fs::create_dir(directory)
         .with_context(|| format!("creating new plugin directory {}", directory.display()))?;
     fs::create_dir(directory.join("src"))?;
@@ -36,7 +35,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-mitos-plugin = {{ version = "{version}", git = "https://github.com/mitos-editor/mitos", rev = "{revision}" }}
+mitos-plugin = "{version}"
 "#
         ),
     )?;

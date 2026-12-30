@@ -25,12 +25,11 @@ names start with a lowercase letter and can contain lowercase ASCII letters,
 digits, and hyphens.
 
 Mitos creates `plugin.toml` and a Rust project with a sample command.
-Cargo downloads the experimental SDK from the Mitos repository when you
-build the plugin.
+The generated `Cargo.toml` requests the [published SDK](https://crates.io/crates/mitos-plugin)
+for the plugin API shown by `ms --health --summary`.
 
-If you built Mitos from source and its API has no published SDK yet, put
-`text-tools` next to the `mitos` checkout. Replace the `mitos-plugin` line
-with `mitos-plugin = { path = "../mitos/crates/plugin-sdk" }`.
+For an unreleased API, [use the SDK from the same checkout](./plugin-api.md#use-a-local-sdk)
+as the editor.
 
 For other languages, see the [WebAssembly reference](./plugin-api.md#webassembly-reference).
 

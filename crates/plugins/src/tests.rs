@@ -516,12 +516,10 @@ fn plugin_project_is_ready_to_build_and_never_overwrites_a_directory() -> anyhow
     assert_eq!(super::init_project(&path)?, "text-tools");
     let cargo: toml::Table = toml::from_str(&fs::read_to_string(path.join("Cargo.toml"))?)?;
     assert_eq!(cargo["package"]["name"].as_str(), Some("text-tools"));
-    let sdk = &cargo["dependencies"]["mitos-plugin"];
     assert_eq!(
-        sdk["git"].as_str(),
-        Some("https://github.com/mitos-editor/mitos")
+        cargo["dependencies"]["mitos-plugin"].as_str(),
+        Some(crate::API_VERSION)
     );
-    assert_eq!(sdk["version"].as_str(), Some(crate::API_VERSION));
     assert_eq!(cargo["lib"]["crate-type"][0].as_str(), Some("cdylib"));
     assert_eq!(fs::read_to_string(path.join("plugin.toml"))?, MANIFEST);
     let source = path.join("src/lib.rs");
