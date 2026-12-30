@@ -683,6 +683,7 @@ fn file_previews_check_workspace_and_keep_the_original_action() -> anyhow::Resul
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("source.rs"), "source")?;
     let picker = |path: &str| PickerSpec {
+        placement: crate::runtime::ui::PickerPlacement::Overlay,
         title: "Files".into(),
         columns: vec![],
         preview: false,
@@ -761,6 +762,7 @@ fn rejected_picker_actions_leave_the_command_free_to_open_another_picker() -> an
     };
     let mut command = Execution::new(context(""), Callback::Command);
     let picker = || PickerSpec {
+        placement: crate::runtime::ui::PickerPlacement::Overlay,
         title: "Issues".into(),
         columns: vec![],
         preview: false,
@@ -788,6 +790,7 @@ fn preview_mode_checks_the_language_and_enables_the_pane() -> anyhow::Result<()>
     };
     let mut command = Execution::new(context(""), Callback::Command);
     let picker = || PickerSpec {
+        placement: crate::runtime::ui::PickerPlacement::Overlay,
         title: "Issues".into(),
         columns: vec![],
         preview: false,
@@ -795,6 +798,13 @@ fn preview_mode_checks_the_language_and_enables_the_pane() -> anyhow::Result<()>
     };
     assert!(command
         .open_preview_picker(picker(), Preview::Syntax("bad\nname".into()))
+        .is_err());
+    let sidebar = PickerSpec {
+        placement: crate::runtime::ui::PickerPlacement::Sidebar,
+        ..picker()
+    };
+    assert!(command
+        .open_preview_picker(sidebar, Preview::Syntax("markdown".into()))
         .is_err());
     command.open_preview_picker(picker(), Preview::Syntax("markdown".into()))?;
     let output = command.finish();
