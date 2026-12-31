@@ -645,6 +645,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn language_config_refresh_preserves_each_views_folding_choices() {
+        let source = "struct S {\n x: u8,\n}\nimpl S {\n fn f(&self) {\n  todo!()\n }\n}\n";
+        let (mut doc, first, second) = fixture(source, None);
+        doc.set_path(Some(std::path::Path::new("test.rs")));
+        doc.detect_language(&folding_loader());
+        assert!(doc.finish_syntax_initialization());
+        assert_eq!(doc.folded_ranges(first.id).len(), 2);
+        doc.fold(first.id, FoldAction::Open);
+        let method = doc.folded_ranges(first.id).to_vec();
+        assert_eq!(method.len(), 1);
+        doc.fold(second.id, FoldAction::OpenAll);
+
+        // Accepting workspace trust reloads the loader and redetects open files.
+        doc.detect_language(&folding_loader());
+        assert_eq!(doc.folded_ranges(first.id), method);
+        let request = doc.syntax_request().unwrap();
+        assert!(request.complete(&mut doc, request.compute().await.unwrap()));
+        assert_eq!(doc.folded_ranges(first.id), method);
+        assert!(doc.folded_ranges(second.id).is_empty());
+
+        doc.set_language(None, &folding_loader());
+        assert!(doc.folded_ranges(first.id).is_empty());
+        doc.detect_language(&folding_loader());
+        assert!(doc.finish_syntax_initialization());
+        assert_eq!(doc.folded_ranges(first.id).len(), 2);
+    }
+
+    #[tokio::test]
     async fn counted_folds_preserve_server_endpoints_and_labels() {
         let source = "fn f() {\n x();\n}\n";
         let (mut doc, view, _) = fixture(source, None);

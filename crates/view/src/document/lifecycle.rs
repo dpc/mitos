@@ -3,16 +3,27 @@
 use super::Document;
 use crate::ViewId;
 use editor_core::Selection;
+use language_config::LanguageConfiguration;
 
 impl Document {
     /// Cancel language-dependent work before installing a new language configuration.
-    pub(super) fn invalidate_language_features(&mut self) {
+    pub(super) fn invalidate_language_features(&mut self, next: Option<&LanguageConfiguration>) {
+        // A config refresh (including workspace trust) replaces the loader even
+        // when the language is unchanged. Keep each view's closed and open folds.
+        fn identity(config: &LanguageConfiguration) -> (&str, &str) {
+            let name = config.language_id.as_str();
+            (name, config.grammar.as_deref().unwrap_or(name))
+        }
+        let language_changed = self.language.as_deref().map(identity) != next.map(identity);
         self.plugin_features.clear();
         for state in self.view_states.values_mut() {
             state.expansion_history.clear();
             state.structural_request.cancel();
             state.structural_repeat = None;
-            state.folds = Default::default();
+            if language_changed {
+                state.folds = Default::default();
+                state.folds_initialized = false;
+            }
         }
         self.cancel_view_position_requests();
         self.rename.cancel();
